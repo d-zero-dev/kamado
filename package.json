@@ -96,7 +96,7 @@
 		"vitest": "4.1.12"
 	},
 	"resolutions": {
-		"nx/undici": "8.13.1"
+		"nx/undici": "8.14.0"
 	},
 	"packageManager": "yarn@4.19.0",
 	"volta": {
