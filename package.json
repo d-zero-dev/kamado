@@ -53,6 +53,7 @@
 		"@d-zero/markuplint-config": "6.0.0-alpha.3",
 		"@d-zero/oxlint-config": "6.0.0-alpha.3",
 		"@d-zero/oxlint-plugin": "6.0.0-alpha.3",
+		"@d-zero/release-automation": "0.1.4",
 		"@d-zero/shared": "0.23.2",
 		"@d-zero/stylelint-config": "6.0.0-alpha.3",
 		"@d-zero/textlint-config": "6.0.0-alpha.3",

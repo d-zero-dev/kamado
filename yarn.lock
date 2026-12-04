@@ -520,6 +520,17 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@d-zero/release-automation@npm:0.1.4":
+  version: 0.1.4
+  resolution: "@d-zero/release-automation@npm:0.1.4"
+  dependencies:
+    yaml: "npm:2.9.1"
+  bin:
+    release-automation: dist/cli.js
+  checksum: 10c0/58bf723a0677d147164891b6ba76bad5dc5b6dd20407689dfef3a68f877f79fe4229642d0ef4bb0d9c3f7038d5e85ec07185737d30f431f79f65f490eac70b22
+  languageName: node
+  linkType: hard
+
 "@d-zero/roar@npm:2.2.0":
   version: 2.2.0
   resolution: "@d-zero/roar@npm:2.2.0"
@@ -8149,6 +8160,7 @@ __metadata:
     "@d-zero/markuplint-config": "npm:6.0.0-alpha.3"
     "@d-zero/oxlint-config": "npm:6.0.0-alpha.3"
     "@d-zero/oxlint-plugin": "npm:6.0.0-alpha.3"
+    "@d-zero/release-automation": "npm:0.1.4"
     "@d-zero/shared": "npm:0.23.2"
     "@d-zero/stylelint-config": "npm:6.0.0-alpha.3"
     "@d-zero/textlint-config": "npm:6.0.0-alpha.3"
@@ -13529,7 +13541,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"yaml@npm:^2.9.1":
+"yaml@npm:2.9.1, yaml@npm:^2.9.1":
   version: 2.9.1
   resolution: "yaml@npm:2.9.1"
   bin:
