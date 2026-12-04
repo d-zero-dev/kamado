@@ -2,7 +2,11 @@
 	"name": "kamado",
 	"version": "3.0.0-alpha.8",
 	"description": "Bake your HTML hard. The on-demand static site generator (v3, Rust core).",
-	"repository": "https://github.com/d-zero-dev/kamado.git",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/d-zero-dev/kamado.git",
+		"directory": "packages/kamado"
+	},
 	"author": "D-ZERO Co., Ltd.",
 	"license": "MIT",
 	"type": "module",
