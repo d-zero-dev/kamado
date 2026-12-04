@@ -1,40 +1,37 @@
 name: Test
 
+# The Minimum CI (rule 32). Required checks: ci-ok and lines-check.
+# sync/** carries the merge of a release back to dev, tested before dev moves (rule 25).
+# The wider checks run in the Full CI (full-ci.yml), through rust.yml.
+# The merge queue of dev runs this check on the PR put on top of the latest
+# dev, so a PR does not have to be brought up to date by hand.
 on:
-  push:
-    branches:
-      - v3
   pull_request:
-    branches:
-      - main
-      - dev
-      - v3
-  # The merge queue of dev runs this check on the PR put on top of the latest
-  # dev, so a PR does not have to be brought up to date by hand.
+    branches: [dev, v1, main]
+  push:
+    branches: ['sync/**']
   merge_group:
+
+permissions:
+  contents: read
 
 jobs:
   test:
-    strategy:
-      matrix:
-        os:
-          - macOS-latest
-        node: [26]
-
-    runs-on: ${{ matrix.os }}
-
+    runs-on: macOS-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: ${{ matrix.node }}
+          node-version-file: package.json
 
       - name: Enable Corepack and setup Yarn v4
         run: |
-          npm install -g corepack
+          npm install --global corepack@0.36.0
           corepack enable
           yarn --version
 
@@ -43,7 +40,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: '**/node_modules'
-          key: os-${{ matrix.os }}-node${{ matrix.node }}-${{ hashFiles('yarn.lock') }}
+          key: os-macOS-latest-node26-${{ hashFiles('yarn.lock') }}
 
       - name: Install dependencies for Renovate/Dependabot
         if: github.actor == 'renovate[bot]' || github.actor == 'dependabot[bot]'
@@ -70,3 +67,39 @@ jobs:
 
       - name: Test
         run: yarn test
+
+  commit-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: package.json
+      - run: npm install --global corepack@0.36.0
+      - run: corepack enable
+      - run: yarn install --immutable
+      - run: yarn release-automation commit-check --base ${{ github.base_ref }}
+
+  lines-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: package.json
+      - run: npm install --global corepack@0.36.0
+      - run: corepack enable
+      - run: yarn install --immutable
+      - run: yarn release-automation lines-check
+
+  ci-ok:
+    if: always()
+    needs: [test, commit-check]
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = false

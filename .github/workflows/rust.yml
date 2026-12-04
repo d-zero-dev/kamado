@@ -1,6 +1,9 @@
 name: Rust
 
+# Runs for a pull request or a push that changes Rust, and as the `full` job of the
+# Full CI (full-ci.yml) before a release and every night.
 on:
+  workflow_call:
   push:
     branches:
       # main gets the release commit (`lerna version`), which changes Cargo.lock.
@@ -26,6 +29,9 @@ on:
       - 'packages/kamado/**'
       - 'benchmarks/**'
       - '.github/workflows/rust.yml'
+
+permissions:
+  contents: read
 
 jobs:
   rust:
@@ -53,7 +59,7 @@ jobs:
       # inline scripts).
       - name: Enable Corepack and setup Yarn v4
         run: |
-          npm install -g corepack
+          npm install --global corepack@0.36.0
           corepack enable
 
       - name: Install dependencies
