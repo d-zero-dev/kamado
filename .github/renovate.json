@@ -4,16 +4,43 @@
 	"extends": [
 		"config:recommended",
 		"docker:pinDigests",
-		"helpers:pinGitHubActionDigests",
+		"helpers:pinGitHubActionDigestsToSemver",
 		":pinDevDependencies",
 		":semanticCommitTypeAll(chore)"
 	],
+	"baseBranchPatterns": ["dev", "v1"],
+	"timezone": "Asia/Tokyo",
+	"rangeStrategy": "pin",
+	"minimumReleaseAge": "3 days",
+	"internalChecksFilter": "strict",
+	"prConcurrentLimit": 0,
+	"prHourlyLimit": 0,
+	"platformAutomerge": true,
+	"osvVulnerabilityAlerts": true,
+	"vulnerabilityAlerts": {
+		"enabled": true,
+		"minimumReleaseAge": null,
+		"labels": ["security"]
+	},
+	"labels": ["Dependencies", "Renovate"],
 	"lockFileMaintenance": {
 		"enabled": true,
-		"automerge": true
+		"automerge": true,
+		"schedule": ["* 0-4 * * *"]
 	},
-	"autoApprove": true,
-	"labels": ["Dependencies", "Renovate"],
+	"customManagers": [
+		{
+			"description": "Node 25 and later do not ship Corepack, so the workflows install it from npm at a pinned version. Reading that version as an update of the npm package lets Renovate raise the pin like any other dependency",
+			"customType": "regex",
+			"managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.yml$/"],
+			"matchStrings": [
+				"npm install (?:-g|--global) corepack@(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+			],
+			"depNameTemplate": "corepack",
+			"datasourceTemplate": "npm",
+			"versioningTemplate": "npm"
+		}
+	],
 	"packageRules": [
 		{
 			"matchDepTypes": ["optionalDependencies"],
@@ -28,10 +55,171 @@
 			"addLabels": ["Dependencies: Production"]
 		},
 		{
-			"description": "Automerge non-major updates",
-			"matchUpdateTypes": ["minor", "patch", "pin", "digest"],
-			"matchCurrentVersion": "!/^0/",
+			"description": "Rule 1: every update automerges once the required CI passes, 0.x, majors and replacements included",
+			"matchUpdateTypes": ["major", "minor", "patch", "pin", "digest", "replacement"],
 			"automerge": true
+		},
+		{
+			"description": "Rule 11: pinGitHubActionDigestsToSemver raises each release as a version update; the digest update of the same commit carries no release date and never passes minimumReleaseAge",
+			"matchManagers": ["github-actions"],
+			"matchUpdateTypes": ["digest"],
+			"enabled": false
+		},
+		{
+			"description": "Rule 4: lock file maintenance has no release dates to wait on (the package manager's age gate holds new versions back) and is never held back by other PRs",
+			"matchUpdateTypes": ["lockFileMaintenance"],
+			"minimumReleaseAge": null,
+			"prConcurrentLimit": 0,
+			"prHourlyLimit": 0
+		},
+		{
+			"description": "Rule 7: published packages raise the lower bound of their dependency ranges",
+			"matchFileNames": ["packages/**/package.json"],
+			"matchDepTypes": ["dependencies"],
+			"rangeStrategy": "bump",
+			"semanticCommitType": "fix",
+			"semanticCommitScope": "deps"
+		},
+		{
+			"description": "Rule 8: a peer range keeps its lower bound",
+			"matchDepTypes": ["peerDependencies"],
+			"rangeStrategy": "widen"
+		},
+		{
+			"description": "engines states the Node.js versions a published package supports; it is raised by hand, not by Renovate (the same as a peer range, rule 8)",
+			"matchDepTypes": ["engines"],
+			"enabled": false
+		},
+		{
+			"description": "resolutions keep their ranges",
+			"matchDepTypes": ["resolutions"],
+			"rangeStrategy": "auto"
+		},
+		{
+			"description": "A pin update of an npm dependency carries no release timestamp (lookup pushes it without one), so minimumReleaseAge would keep it pending forever; it pins the version already resolved, so there is nothing new to wait for. GitHub Actions are not exempt: their pin resolves to the newest tag in the range, a new commit, so a workflow comments the exact version (# v7.0.0) instead of a range",
+			"matchManagers": ["npm"],
+			"matchUpdateTypes": ["pin"],
+			"minimumReleaseAge": null
+		},
+		{
+			"groupName": "typescript",
+			"matchPackageNames": ["typescript", "@d-zero/tsconfig"]
+		},
+		{
+			"groupName": "@d-zero configs",
+			"description": "The configs pin the version of the linter that they run (markuplint, stylelint, textlint), and the root lists the same version to have its binary: they move together",
+			"matchPackageNames": [
+				"@d-zero/commitlint-config",
+				"@d-zero/lint-staged-config",
+				"@d-zero/markuplint-config",
+				"@d-zero/oxlint-config",
+				"@d-zero/oxlint-plugin",
+				"@d-zero/stylelint-config",
+				"@d-zero/textlint-config",
+				"markuplint",
+				"/^@markuplint\\//",
+				"stylelint",
+				"textlint"
+			]
+		},
+		{
+			"description": "oxlint runs the type-aware rules through oxlint-tsgolint, which has to be the version that oxlint asks for",
+			"groupName": "oxlint",
+			"matchPackageNames": ["oxlint", "oxlint-tsgolint"]
+		},
+		{
+			"description": "The ESLint that scripts/pug-to-tsx-types.spec.ts runs the config of @d-zero/eslint-config on: it stays at the version that the config pins, or the rules of the config run on another major. The ESLint of packages/@kamado-io/oxlint (a different use) moves as usual",
+			"matchFileNames": ["package.json"],
+			"matchPackageNames": ["eslint"],
+			"enabled": false
+		},
+		{
+			"description": "@d-zero/eslint-config is the oracle of the order of the imports that scripts/pug-to-tsx-types.spec.ts reads (docs/v3/development.md): it stays at the version that the spec was written against, and `yarn lint` no longer runs ESLint",
+			"matchPackageNames": ["@d-zero/eslint-config"],
+			"enabled": false
+		},
+		{
+			"groupName": "@d-zero runtime",
+			"matchPackageNames": ["@d-zero/dealer", "@d-zero/roar", "@d-zero/shared"]
+		},
+		{
+			"description": "hono and its official server adapter move together",
+			"groupName": "hono",
+			"matchPackageNames": ["hono", "/^@hono\\//"]
+		},
+		{
+			"description": "react is also an oracle of v3 (see docs/v3/development.md); a release that changes its generated tables fails generate-jsx-tables.spec.ts or pug-to-tsx-types.spec.ts until they are regenerated in the same PR",
+			"groupName": "react",
+			"matchPackageNames": ["react", "react-dom", "@types/react", "@types/react-dom"]
+		},
+		{
+			"description": "The parser reads the tokens of the lexer, so they move together; acorn, the converter's third package, is independent of them",
+			"groupName": "pug",
+			"matchPackageNames": ["pug-lexer", "pug-parser"]
+		},
+		{
+			"description": "The source of a table that v2 does not decide: a release that changes the properties fails generate-css-tables.spec.ts until the table is regenerated in the same PR (docs/v3/development.md)",
+			"groupName": "mdn-data",
+			"matchPackageNames": ["mdn-data"]
+		},
+		{
+			"description": "The oracle of crates/kd_jsonc/tests/edit_golden.json and edit_array_golden.json, which v2 does not decide: the goldens are regenerated in the same PR (docs/v3/development.md)",
+			"groupName": "jsonc-parser",
+			"matchPackageNames": ["jsonc-parser"]
+		},
+		{
+			"description": "prettier-v2, esbuild-v2, character-entities and html-minifier-terser are the versions the published v2 page-compiler and jsx-compiler pin, the oracles of the HTML and JSX tables and differential checks; they do not move on their own (docs/v3/development.md). character-entities is also the table of named references that the --semantic mode of benchmarks/v3/compare-outputs.ts reads. The root esbuild (the runtime) is not an oracle and moves as usual",
+			"matchDepNames": [
+				"prettier-v2",
+				"esbuild-v2",
+				"character-entities",
+				"html-minifier-terser",
+				"@types/html-minifier-terser"
+			],
+			"enabled": false
+		},
+		{
+			"description": "The v2 oracles are the published v2 on purpose and do not move (docs/v3/development.md)",
+			"matchDepNames": ["kamado-v2"],
+			"enabled": false
+		},
+		{
+			"description": "cssnano, postcss and postcss-import are the versions the published v2 style compiler pins, the oracles of kd_css and of scripts/check-css-import.mjs; they do not move on their own (docs/v3/development.md)",
+			"matchDepNames": ["cssnano", "postcss", "postcss-import"],
+			"enabled": false
+		},
+		{
+			"description": "postcss-custom-media is the version v2's @d-zero/postcss-config pins, the oracle of scripts/check-css-custom-media.mjs; it does not move on its own (docs/v3/development.md)",
+			"matchDepNames": ["postcss-custom-media"],
+			"enabled": false
+		},
+		{
+			"description": "benchmarks/v2-baseline pins the published v2 and what it needs; it is not kept up to date",
+			"matchFileNames": ["benchmarks/v2-baseline/package.json"],
+			"enabled": false
+		},
+		{
+			"description": "Rule 57: the release automation changes how this repository publishes; a person reviews every update",
+			"matchPackageNames": ["@d-zero/release-automation"],
+			"automerge": false,
+			"addLabels": ["manual-review"]
+		},
+		{
+			"description": "release-automation: previous lines take vulnerability fixes and lock file maintenance only",
+			"matchBaseBranches": ["v1"],
+			"matchUpdateTypes": [
+				"major",
+				"minor",
+				"patch",
+				"pin",
+				"pinDigest",
+				"digest",
+				"lockfileUpdate",
+				"rollback",
+				"bump",
+				"replacement"
+			],
+			"enabled": false
 		}
 	]
 }
