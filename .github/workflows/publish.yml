@@ -1,16 +1,23 @@
 name: Publish
 
+# Rule 65: the merge of a Release PR into main publishes it; tag pushes start nothing.
+#
 # `kamado` carries the addon of every platform in one package. The addons are built on
-# their own platforms, packed into one tarball, loaded from that tarball on each platform,
-# and only then is the same tarball published. `@kamado-io/oxlint` (plain JavaScript, the
-# rules for the JSX of kamado) is packed in the same run and published after `kamado`, with
-# the same version. A run started by hand (workflow_dispatch) stops before the publish job:
-# it is a dry run of everything else.
-
+# their own platforms (with the Cargo version set to the version of the release), packed
+# into one tarball, loaded from that tarball on each platform, and only then does
+# `release-automation publish` check the Release PR, tag the merge commit as the Publish
+# App, publish that same tarball (`scripts/publish-tarballs.mjs`, the `publishCommand` of
+# `.github/release-lines.json`), verify the registry, and bring main back to dev.
+# `@kamado-io/oxlint` (plain JavaScript, the rules for the JSX of kamado) is packed in the
+# same run, and the same command publishes it (before `kamado`), with the same version.
+#
+# The jobs before `publish` run on every push to main, and main takes Release PRs only.
+# A push that is not the merge of one builds and checks everything and publishes nothing.
+# A run started by hand (workflow_dispatch) stops before the publish job: it is a dry run
+# of everything else.
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -21,97 +28,7 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    runs-on: ubuntu-latest
-
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-      dist-tag: ${{ steps.dist-tag.outputs.tag }}
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26.13.1
-
-      - name: Read version
-        id: version
-        run: echo "version=$(node -p "require('./lerna.json').version")" >> "$GITHUB_OUTPUT"
-
-      # `yarn release*` updates Cargo.toml and Cargo.lock; a hand-made tag on a commit
-      # that skipped it would publish an addon that reports another version.
-      - name: Cargo version equals the package version
-        run: node scripts/sync-cargo-version.mjs --check
-
-      - name: Package versions equal the lerna version
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          for PACKAGE_JSON in packages/kamado/package.json packages/@kamado-io/oxlint/package.json; do
-            PACKAGE=$(node -p "require('./$PACKAGE_JSON').version")
-            if [[ "$PACKAGE" != "$VERSION" ]]; then
-              echo "$PACKAGE_JSON is $PACKAGE, lerna.json is $VERSION" >&2
-              exit 1
-            fi
-          done
-
-      # npm cannot set up Trusted Publishing for a package that is not on the registry yet:
-      # the first version of a new package is published by hand, and then the package gets its
-      # trusted publisher (docs/v3/development.md). Failing here, before anything is published,
-      # stops a release that the publish job could not finish. A dry run (workflow_dispatch)
-      # publishes nothing, and does not look.
-      #
-      # The registry is asked with curl, and only a 200 and a 404 are answers: a failure of the
-      # network, or a 5xx, is neither "it is there" nor "it is not".
-      - name: '@kamado-io/oxlint is on npm'
-        if: github.ref_type == 'tag'
-        run: |
-          STATUS=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "https://registry.npmjs.org/@kamado-io%2Foxlint")
-          case "$STATUS" in
-            200) ;;
-            404)
-              echo "@kamado-io/oxlint is not on npm yet: publish its first version by hand and set its trusted publisher (docs/v3/development.md)" >&2
-              exit 1
-              ;;
-            *)
-              echo "the registry answered $STATUS" >&2
-              exit 1
-              ;;
-          esac
-
-      - name: Tag equals the version
-        if: github.ref_type == 'tag'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          if [[ "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
-            echo "tag $GITHUB_REF_NAME, version v$VERSION" >&2
-            exit 1
-          fi
-
-      - name: Determine dist-tag
-        id: dist-tag
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          if [[ "$VERSION" == *"-alpha"* ]]; then
-            echo "tag=alpha" >> "$GITHUB_OUTPUT"
-          elif [[ "$VERSION" == *"-beta"* ]]; then
-            echo "tag=beta" >> "$GITHUB_OUTPUT"
-          elif [[ "$VERSION" == *"-rc"* ]]; then
-            echo "tag=rc" >> "$GITHUB_OUTPUT"
-          elif [[ "$VERSION" == *"-"* ]]; then
-            echo "tag=next" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=latest" >> "$GITHUB_OUTPUT"
-          fi
-
   addon:
-    needs: check
-
     strategy:
       fail-fast: true
       matrix:
@@ -141,7 +58,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 26.13.1
+          node-version-file: package.json
 
       # Same pin as rust.yml.
       - name: Install Rust toolchain
@@ -149,6 +66,13 @@ jobs:
           rustup toolchain install 1.98.1 --profile minimal
           rustup default 1.98.1
           rustc --version
+
+      # The Release PR changes the version of the packages and not that of Cargo.toml and
+      # Cargo.lock; the addon reports `kd_napi <version>`, and the package carries it, so the two
+      # must not drift (scripts/check-package-addon.mjs checks it on the tarball). The files are
+      # changed here, in this run, and not committed.
+      - name: Set the Cargo version to the release version
+        run: node scripts/sync-cargo-version.mjs
 
       - name: Build addon
         run: cargo build --locked --offline --release -p kd_napi
@@ -176,23 +100,22 @@ jobs:
           retention-days: 7
 
   package:
-    needs: [check, addon]
+    needs: addon
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Corepack
-        run: npm install -g corepack
-
-      - name: Enable Corepack
-        run: corepack enable
-
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 26.13.1
+          node-version-file: package.json
+
+      - name: Enable Corepack
+        run: |
+          npm install --global corepack@0.36.0
+          corepack enable
 
       - name: Install dependencies
         run: yarn install --immutable
@@ -226,12 +149,12 @@ jobs:
         run: yarn workspace @kamado-io/oxlint pack --out "$GITHUB_WORKSPACE/kamado-io-oxlint.tgz"
 
       - name: The packed plugin loads
-        env:
-          VERSION: ${{ needs.check.outputs.version }}
         run: |
+          VERSION=$(node -p "require('./lerna.json').version")
           mkdir "$RUNNER_TEMP/oxlint-package"
           tar -xzf kamado-io-oxlint.tgz -C "$RUNNER_TEMP/oxlint-package"
           test -f "$RUNNER_TEMP/oxlint-package/package/dist/index.d.ts"
+          # shellcheck disable=SC2016
           node --input-type=module --eval '
             import { pathToFileURL } from "node:url";
             const { default: plugin } = await import(pathToFileURL(process.argv[1]).href);
@@ -273,7 +196,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 26.13.1
+          node-version-file: package.json
 
       - name: Download package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -294,20 +217,37 @@ jobs:
         run: node scripts/check-package-ui.mjs "$RUNNER_TEMP/unpacked/package"
 
   publish:
-    if: github.ref_type == 'tag'
-    needs: [check, smoke]
+    if: github.event_name == 'push'
+    needs: [package, smoke]
     runs-on: ubuntu-latest
+    environment: release
 
     permissions:
       contents: read
       id-token: write
+      checks: read
+      issues: write
+      pull-requests: read
 
     steps:
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: publish-app
         with:
-          node-version: 26.13.1
-          registry-url: 'https://registry.npmjs.org'
+          client-id: ${{ vars.PUBLISH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PUBLISH_APP_PRIVATE_KEY }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: package.json
+          registry-url: https://registry.npmjs.org
+
+      - run: npm install --global corepack@0.36.0
+      - run: corepack enable
+      - run: yarn install --immutable
 
       - name: Download package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -321,42 +261,14 @@ jobs:
           name: package-oxlint
           path: ${{ runner.temp }}/download-oxlint
 
-      # OIDC Trusted Publishing: no token. npm adds the provenance itself.
-      #
-      # `@kamado-io/oxlint` goes first: `kamado` does not depend on it, so when the second publish
-      # fails, what is out is the package that nothing needs, and not a `kamado` that the
-      # README sends to an oxlint package of the same version that is not there.
-      #
-      # A version that is on npm already is skipped, so that the run can be started again after
-      # a failure. The registry is asked with curl, and only a 200 and a 404 are answers: `npm
-      # view` sends the placeholder token that setup-node writes into .npmrc, which the registry
-      # may refuse, and a failure of the network is neither "it is there" nor "it is not".
-      - name: Publish @kamado-io/oxlint
+      # OIDC Trusted Publishing: no token. npm adds the provenance itself. The command that
+      # `release-automation publish` runs is scripts/publish-tarballs.mjs: it publishes the two
+      # tarballs above, with the dist-tag that `release-automation publish` decided.
+      - run: yarn release-automation publish
         env:
-          DIST_TAG: ${{ needs.check.outputs.dist-tag }}
-          VERSION: ${{ needs.check.outputs.version }}
-        run: |
-          STATUS=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "https://registry.npmjs.org/@kamado-io%2Foxlint/$VERSION")
-          case "$STATUS" in
-            200) echo "@kamado-io/oxlint@$VERSION is on npm already" ;;
-            404) npm publish "$RUNNER_TEMP/download-oxlint/kamado-io-oxlint.tgz" --tag "$DIST_TAG" --provenance ;;
-            *)
-              echo "the registry answered $STATUS" >&2
-              exit 1
-              ;;
-          esac
-
-      - name: Publish kamado
-        env:
-          DIST_TAG: ${{ needs.check.outputs.dist-tag }}
-          VERSION: ${{ needs.check.outputs.version }}
-        run: |
-          STATUS=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "https://registry.npmjs.org/kamado/$VERSION")
-          case "$STATUS" in
-            200) echo "kamado@$VERSION is on npm already" ;;
-            404) npm publish "$RUNNER_TEMP/download/kamado.tgz" --tag "$DIST_TAG" --provenance ;;
-            *)
-              echo "the registry answered $STATUS" >&2
-              exit 1
-              ;;
-          esac
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_APP_SLUG: ${{ vars.RELEASE_APP_SLUG }}
+          PUBLISH_APP_TOKEN: ${{ steps.publish-app.outputs.token }}
+          PUBLISH_APP_SLUG: ${{ vars.PUBLISH_APP_SLUG }}
+          KAMADO_TARBALL: ${{ runner.temp }}/download/kamado.tgz
+          KAMADO_OXLINT_TARBALL: ${{ runner.temp }}/download-oxlint/kamado-io-oxlint.tgz
