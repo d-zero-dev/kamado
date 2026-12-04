@@ -22,4 +22,4 @@
 
 ## 依存パッケージの脆弱性
 
-依存パッケージの脆弱性は Renovate が検知し、直接の依存はサポート対象のラインごとに修正の PR を作ります。推移的な依存は、毎週の lock file maintenance で更新するか、`resolutions`で版を固定して直します。
+依存パッケージの脆弱性は Renovate が検知し、直接の依存はサポート対象のラインごとに修正の PR を作ります。推移的な依存は、毎日の lock file maintenance で更新するか、`resolutions`で版を固定して直します。
