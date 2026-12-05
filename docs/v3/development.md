@@ -111,13 +111,13 @@ yarn vitest run packages/@kamado-io/oxlint    # 規則の spec と、実物の o
 
 `eslint`（このパッケージの devDependencies）は、`.github/renovate.json`のグループに入れていない。上がっても、ビルドと型検査は通るため（型と規則の spec にだけ使う）。`oxlint`は、ルートの`oxlint-tsgolint`と同じ`oxlint`のグループに入っている（ルートの lint が使う版とそろえる）。`oxlint`が上がると、`oxlint.spec.ts`の期待（行と規則）が変わることがあり、そのときは Renovate の PR の中で直す。
 
-**最初の公開は手で行う（1 回だけ）。** npm の Trusted Publishing は、まだ npm にないパッケージには設定できない。そのため`@kamado-io/oxlint`の最初の版だけは、次の手順で公開する。**次のタグを push する前に**済ませる（`publish.yml`の`check`ジョブが、npm にこのパッケージがあることを公開の前に確かめる）。
+**新しいパッケージの最初の公開は手で行う（そのパッケージで 1 回だけ）。** npm の Trusted Publishing は、まだ npm にないパッケージには設定できない。そのため、新しいパッケージ（`@kamado-io/oxlint`の最初の版がそうだった）は、最初の版だけを次の手順で公開する。**そのパッケージを含む最初の Release PR をマージする前に**済ませる（`release-automation publish`が、npm にないパッケージを、何も公開しないうちに拒否する）。
 
 1. 古い成果物が tarball に入らないように、`packages/@kamado-io/oxlint/dist`を消してから`yarn build`し、`yarn workspace @kamado-io/oxlint pack --out "$PWD/kamado-io-oxlint.tgz"`で tarball を作る。版は`package.json`の今の版で、`lerna.json`と同じ。
-2. `@kamado-io`に権限のあるアカウントで`npm login`し、`npm publish ./kamado-io-oxlint.tgz --access public --tag <dist-tag>`を実行する。dist-tag は、`publish.yml`が版から決めるものと同じにする（`-alpha`は`alpha`、`-beta`は`beta`、`-rc`は`rc`、それ以外の prerelease は`next`、安定版は`latest`）。tarball は、自分のディレクトリに置いたものだけを使い、公開したら消す。
-3. npmjs.com のパッケージの設定（Settings の Trusted Publisher）で、GitHub Actions、リポジトリ`d-zero-dev/kamado`、ワークフロー`publish.yml`を登録する。
+2. `@kamado-io`に権限のあるアカウントで`npm login`し、`npm publish ./kamado-io-oxlint.tgz --access public --tag <dist-tag>`を実行する。dist-tag は、`release-automation`が公開に付けるものと同じにする（`.github/release-lines.json`の、そのパッケージを公開する系列の`distTag`。現行系列は`latest`）。tarball は、自分のディレクトリに置いたものだけを使い、公開したら消す。
+3. npm の Trusted Publisher を登録する：GitHub Actions、リポジトリ`d-zero-dev/kamado`、ワークフロー`publish.yml`、Environment`release`（`npm trust github <パッケージ> --file publish.yml --repository d-zero-dev/kamado --environment release --allow-publish`。npm 11.19 以降。2FA が要るので、ターミナルのアプリで実行する）。登録のあとで、OIDC のトークン交換が通ることを確かめる（`npm trust list`の表示が正しくても、レジストリの内部で効いていない登録がある）。
 
-手で公開した版には provenance が付かない（npm が付けるのは、CI の OIDC で公開したときだけ）。次の版からは、`kamado`と同じタグの push で、同じワークフローが provenance 付きで公開する。
+手で公開した版には provenance が付かない（npm が付けるのは、CI の OIDC で公開したときだけ）。次の版からは、Release PR のマージで、同じワークフローが provenance 付きで公開する。
 
 ## lint
 

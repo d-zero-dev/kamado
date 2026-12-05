@@ -14,8 +14,8 @@ kamado — オンデマンド静的サイトジェネレータ（v3）。コア�
 - `lerna.json` — 版（正本。リリースのたびに変わるのでここには書かない）と publish の設定。`packages/*`と`packages/@kamado-io/*`
 - `Cargo.toml` — Rust のワークスペース（`crates/*`）。外部クレートなし
 - `crates/` — Rust のコア（`kd_*`）。各クレートの担当は`docs/v3/development.md`
-- `packages/kamado/` — Node 側のパッケージ（npm 名`kamado`、bin `kamado`、`kamado/jsx`）。公開のパイプラインは`.github/workflows/publish.yml`（`docs/v3/RFC.md` §18）
-- `packages/@kamado-io/oxlint/` — `kamado/jsx`の TSX 向けの oxlint の規則（npm 名`@kamado-io/oxlint`）。`kamado`と同じ版・同じ`publish.yml`で公開する。テストと最初の公開の手順は`docs/v3/development.md`
+- `packages/kamado/` — Node 側のパッケージ（npm 名`kamado`、bin `kamado`、`kamado/jsx`）。公開のパイプラインは`.github/workflows/publish.yml`（Release PR のマージで始まる。`docs/v3/RFC.md` §18）
+- `packages/@kamado-io/oxlint/` — `kamado/jsx`の TSX 向けの oxlint の規則（npm 名`@kamado-io/oxlint`）。`kamado`と同じ版・同じ`publish.yml`で公開する。テストと、新しいパッケージの最初の公開の手順は`docs/v3/development.md`
 - `docs/v3/` — 仕様`RFC.md`、v2 からの移行手順`MIGRATION.md`、開発手順`development.md`、設計判断の根拠`spike-results.md`
 - `benchmarks/v3/` — 比較ハーネスと fixture 生成器。`benchmarks/v2-baseline/` — v2 の基準出力を作る単独のプロジェクト（自前の`yarn.lock`）
 - `scripts/` — テーブルと golden ファイルの生成、差分テスト、`check-rust-no-external-crates.mjs`
@@ -29,7 +29,7 @@ Node:
 - `yarn dev` — `lerna run dev`
 - `yarn test` — Vitest でテスト（test-timeout 60000）
 - `yarn lint` — oxlint（型情報つき。先に`yarn build`が要る）/stylelint/markuplint/oxfmt/textlint/rustfmt/clippy を直列実行（修正あり）。CI は`yarn lint:check`（修正なし）。詳細は`docs/v3/development.md`の「lint」
-- `yarn release`/`yarn release:alpha`等 — `scripts/release.mjs`経由の`lerna version`（push なし。lerna のあとに Cargo の版を揃え、リリースコミットとタグに含める。lerna は`.yarnrc.yml`の`enableScripts: false`で lifecycle スクリプトを実行しないので、フックではなくラッパーにしてある）。リリース手順は`.claude/skills/npm-publish/SKILL.md`参照
+- リリースは Release PR で行う（`yarn release*`は無い）。`Release PR`ワークフローが系列ごとに Release PR を作り、マージすると`publish.yml`が、Cargo の版をリリースの版に揃えて（コミットしない）アドオンをビルドし、公開する。手順は`.claude/skills/npm-publish/SKILL.md`、系列の移行は`.claude/skills/major-rotation/SKILL.md`
 
 Rust（リポジトリルートから。`yarn install`を先に済ませる。理由は`docs/v3/development.md`）:
 
@@ -128,4 +128,5 @@ Rust（リポジトリルートから。`yarn install`を先に済ませる。�
 | PR              | `.claude/skills/pr/SKILL.md`              | PR 作成フロー（base 追従・本文の節構成・push はユーザー実行・CI 監視）     |
 | Merged          | `.claude/skills/merged/SKILL.md`          | マージ後の手順（外部作者への完了コメント・issue への報告）                 |
 | Create issue    | `.claude/skills/create-issue/SKILL.md`    | 原因まで調べて Issue を起票する（持ち越しの引き継ぎ先）                    |
-| npm publish     | `.claude/skills/npm-publish/SKILL.md`     | リリース（バージョニング・publish 監視・検証）                             |
+| npm publish     | `.claude/skills/npm-publish/SKILL.md`     | リリース（Release PR の確認とマージ、公開の監視と検証、失敗時の復旧）      |
+| Major rotation  | `.claude/skills/major-rotation/SKILL.md`  | 系列の移行（次メジャーの開始・正式版化・公開後の整理・旧系列の終了）       |
