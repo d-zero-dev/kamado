@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [3.0.0-alpha.9](https://github.com/d-zero-dev/kamado/compare/v3.0.0-alpha.8...v3.0.0-alpha.9) (2026-12-05)
+
+### Bug Fixes
+
+* **deps:** update dependency hono to v4.13.23 ([e60086f](https://github.com/d-zero-dev/kamado/commit/e60086fa431f8c9d56d7cbcbb2c7158b333301b4))
+
+
 # [3.0.0-alpha.8](https://github.com/d-zero-dev/kamado/compare/v3.0.0-alpha.7...v3.0.0-alpha.8) (2026-11-27)
 
 ### Bug Fixes
