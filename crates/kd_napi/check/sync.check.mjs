@@ -424,7 +424,9 @@ function rowsFrom(next, snapshot) {
 	// the order of the rows means nothing
 	for (let i = rows.length - 1; i > 0; i -= 1) {
 		const j = Math.floor(next() * (i + 1));
-		[rows[i], rows[j]] = [rows[j], rows[i]];
+		const swapped = rows[i];
+		rows[i] = rows[j];
+		rows[j] = swapped;
 	}
 	return { rows, exchanged, bodies };
 }

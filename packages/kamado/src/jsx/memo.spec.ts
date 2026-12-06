@@ -89,7 +89,7 @@ describe('memo with the data of a page', () => {
 		const titles = memo((d: typeof data) => d.posts.length);
 		const page = recordDataReads(data);
 
-		void page.data.site;
+		Reflect.get(page.data, 'site');
 		titles(page.data);
 		page.finish();
 
@@ -110,7 +110,7 @@ describe('memo with the data of a page', () => {
 
 	test('a call that threw makes the page depend on every key', () => {
 		const fail = memo((d: typeof data) => {
-			void d.posts;
+			Reflect.get(d, 'posts');
 			throw new Error('x');
 		});
 		const page = recordDataReads(data);
