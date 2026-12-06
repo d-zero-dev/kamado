@@ -685,7 +685,9 @@ describe('orderImports', () => {
 			for (let i = out.length - 1; i > 0; i--) {
 				state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
 				const j = state % (i + 1);
-				[out[i], out[j]] = [out[j], out[i]];
+				const swapped = out[i];
+				out[i] = out[j];
+				out[j] = swapped;
 			}
 			return out;
 		};
