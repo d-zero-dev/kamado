@@ -3,6 +3,15 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## [1.3.2](https://github.com/d-zero-dev/kamado/compare/v1.3.1...v1.3.2) (2026-12-06)
+
+### Bug Fixes
+
+* **deps:** update dependency @hono/node-server to v2 [security] ([c364312](https://github.com/d-zero-dev/kamado/commit/c36431268e8a865c334f68259cc9694be41a9af0))
+* **deps:** update dependency @hono/node-server to v2.1.6 [security] ([c849e61](https://github.com/d-zero-dev/kamado/commit/c849e61f2572678177f8ca3d91a66b7361ccd4d6))
+* **repo:** use a dist-tag name that npm accepts for v1 releases ([bc3b26e](https://github.com/d-zero-dev/kamado/commit/bc3b26e7134246d81fbf1d457a52fc66094bd3ae))
+
+
 ## [1.3.1](https://github.com/d-zero-dev/kamado/compare/v1.3.0...v1.3.1) (2026-11-25)
 
 ### Bug Fixes
