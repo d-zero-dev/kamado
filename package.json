@@ -75,7 +75,7 @@
 		"markuplint": "5.9.0",
 		"mdn-data": "2.38.1",
 		"npm-run-all2": "9.1.0",
-		"oxfmt": "0.81.0",
+		"oxfmt": "0.82.0",
 		"oxlint": "1.97.0",
 		"oxlint-tsgolint": "7.0.2009",
 		"postcss": "8.5.25",
