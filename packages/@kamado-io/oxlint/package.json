@@ -41,7 +41,7 @@
 	"devDependencies": {
 		"eslint": "10.16.0",
 		"oxlint": "1.97.0",
-		"typescript": "6.0.3"
+		"typescript": "7.0.2"
 	},
 	"engines": {
 		"node": ">=24.11.0"
