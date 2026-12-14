@@ -60,7 +60,7 @@
 		"@types/html-minifier-terser": "7.0.2",
 		"@types/react": "19.3.3",
 		"@types/react-dom": "19.3.0",
-		"acorn": "8.19.0",
+		"acorn": "8.19.2",
 		"character-entities": "2.0.2",
 		"cssnano": "8.0.2",
 		"dayjs": "1.11.23",
