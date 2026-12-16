@@ -458,6 +458,48 @@ mod tests {
 	}
 
 	#[test]
+	fn incremental_maps_of_one_process_at_once_warn_of_nothing() {
+		let site = Site::new("threads");
+		for i in 0..50 {
+			site.write(&format!("src/p{i}.html"), "---\ntitle: P\n---\n<p>p</p>");
+		}
+		site.config("");
+		let config = format!("{}/kamado.config.jsonc", site.root);
+		let cache = format!("{}/cache", site.root);
+		let options = BuildOptions {
+			incremental: true,
+			cache_dir: Some(cache.clone()),
+			..Default::default()
+		};
+		for _ in 0..10 {
+			// A cold cache: every map learns something and writes it.
+			let _ = fs::remove_dir_all(&cache);
+			let barrier = std::sync::Barrier::new(4);
+			let warnings: Vec<Value> = std::thread::scope(|s| {
+				let handles: Vec<_> = (0..4)
+					.map(|_| {
+						s.spawn(|| {
+							let loaded = crate::load(&config).unwrap();
+							barrier.wait();
+							let json = crate::pages(&loaded, &options).unwrap();
+							kd_jsonc::parse(&json)
+								.unwrap()
+								.get("warnings")
+								.unwrap()
+								.clone()
+						})
+					})
+					.collect();
+				handles.into_iter().map(|h| h.join().unwrap()).collect()
+			});
+			assert!(
+				warnings.iter().all(|w| w.as_array().unwrap().is_empty()),
+				"{warnings:?}"
+			);
+		}
+	}
+
+	#[test]
 	fn a_map_that_is_not_incremental_leaves_no_plan_cache() {
 		let site = Site::new("cold");
 		site.write("src/index.html", "<p>home</p>");

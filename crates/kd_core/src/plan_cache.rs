@@ -303,7 +303,8 @@ pub(crate) fn load(cache_dir: &str) -> Option<PlanCache> {
 	decode(&std::fs::read(path(cache_dir)).ok()?)
 }
 
-/// Writes the cache atomically.
+/// Writes the cache atomically (`kd_build::write_atomically`): when several
+/// builds write at once, the last one wins.
 ///
 /// # Errors
 ///
@@ -313,9 +314,8 @@ pub(crate) fn save(cache_dir: &str, cache: &PlanCache) -> Result<(), String> {
 	let target = path(cache_dir);
 	let bytes = encode(cache).ok_or("a fingerprint is not a SHA-256")?;
 	std::fs::create_dir_all(cache_dir).map_err(|e| format!("cannot create {cache_dir}: {e}"))?;
-	let temp = format!("{target}.tmp-{}", std::process::id());
-	std::fs::write(&temp, bytes).map_err(|e| format!("cannot write {temp}: {e}"))?;
-	std::fs::rename(&temp, &target).map_err(|e| format!("cannot write {target}: {e}"))
+	kd_build::write_atomically(std::path::Path::new(&target), &bytes)
+		.map_err(|e| format!("cannot write {target}: {e}"))
 }
 
 #[cfg(test)]
@@ -433,6 +433,37 @@ mod tests {
 		assert_eq!(load(&dir), None);
 		save(&dir, &cache(4)).unwrap();
 		assert_eq!(load(&dir), Some(cache(4)));
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn threads_of_one_process_saving_at_once_all_succeed() {
+		let dir = format!(
+			"{}/kd_plan_cache_threads_{}",
+			std::env::temp_dir().display(),
+			std::process::id()
+		)
+		.replace("//", "/");
+		let _ = std::fs::remove_dir_all(&dir);
+		let barrier = std::sync::Barrier::new(8);
+		let results: Vec<Result<(), String>> = std::thread::scope(|s| {
+			let handles: Vec<_> = (0..8)
+				.map(|_| {
+					s.spawn(|| {
+						barrier.wait();
+						(0..20).try_for_each(|_| save(&dir, &cache(64)))
+					})
+				})
+				.collect();
+			handles.into_iter().map(|h| h.join().unwrap()).collect()
+		});
+		assert!(results.iter().all(Result::is_ok), "{results:?}");
+		assert_eq!(load(&dir), Some(cache(64)));
+		let names: Vec<String> = std::fs::read_dir(&dir)
+			.unwrap()
+			.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+			.collect();
+		assert_eq!(names, [FILE_NAME]);
 		let _ = std::fs::remove_dir_all(&dir);
 	}
 }

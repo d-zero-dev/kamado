@@ -13,8 +13,8 @@
  */
 import type { DataWorkerInput, DataWorkerMessage } from './data-worker.js';
 
-import { createHash } from 'node:crypto';
-import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
@@ -624,15 +624,18 @@ export class DataFiles {
 			maxAge: state.maxAge,
 		};
 		const file = this.#cacheFile(module.key);
+		// A temporary file and a rename: a server that starts while a build writes must not
+		// read half a file. The random part keeps apart the writers of one process, which share
+		// the pid (`build()` and `start()` called side by side, or from two worker threads):
+		// two writing one temporary file would rename each other's half-written content.
+		const temporary = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
 		try {
 			await mkdir(path.dirname(file), { recursive: true });
-			// A temporary file and a rename: a server that starts while a build writes must not
-			// read half a file.
-			const temporary = `${file}.${process.pid}.tmp`;
 			await writeFile(temporary, JSON.stringify(entry));
 			await rename(temporary, file);
 		} catch {
 			// The cache is an optimisation; a directory that cannot be written costs a run.
+			await rm(temporary, { force: true }).catch(() => {});
 		}
 	}
 }
