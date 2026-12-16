@@ -33,7 +33,7 @@ node scripts/check-rust-no-external-crates.mjs
 | `kd_js`     | TS / TSX / JSX のパーサ、型の除去、JSX → 文字列連結へのコンパイル、静的な meta の抽出と書式を保つ書き換え（`meta_edit`）                 | なし                           |
 | `kd_html`   | HTML のパーサ、DOM、セレクタ、宣言的ルール、取り込み、挿入（DOM と、静的な HTML への文字列）、画像寸法の付与、整形と圧縮（融合した印字） | `kd_image`                     |
 | `kd_site`   | 出力パス・URL の写像、URL の階層（`depth`と親）、`outputPathField`、衝突、探索、メタデータのマージ、overrides                            | `kd_glob` `kd_jsonc`           |
-| `kd_build`  | 差分ビルドの manifest（バイナリ形式、stat 先行の指紋）                                                                                   | `kd_hash` `kd_jsonc`           |
+| `kd_build`  | 差分ビルドの manifest（バイナリ形式、stat 先行の指紋）、キャッシュファイルの原子的な置き換え（`write_atomically`）                       | `kd_hash` `kd_jsonc`           |
 | `kd_config` | `kamado.config.jsonc`の型・既定値・検証                                                                                                  | `kd_glob` `kd_jsonc` `kd_site` |
 | `kd_core`   | ビルドの組み立て（設定 → 探索 → メタ → 差分判定 → HTML・CSS・JS → 書き出し）、開発サーバーの核、ページの編集（`ui`）                     | 上のすべて                     |
 | `kd_napi`   | Node-API の接続層とアロケータ。`unsafe`はここだけ                                                                                        | `kd_core` `kd_hash` `kd_jsonc` |
