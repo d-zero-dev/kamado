@@ -10,7 +10,8 @@
 //!
 //! A chain is matched on the source text: `process . env . NODE_ENV` matches
 //! with white space between the parts, `process?.env` and `process["env"]`
-//! do not (esbuild does not match them either).
+//! do not (esbuild does not match them either). A name written with an escape
+//! (`proce\u0073s`) is the name it spells, as it is when the module runs.
 
 use crate::ast::{Edit, EditKind};
 
@@ -37,11 +38,36 @@ fn is_simple(value: &str) -> bool {
 	!value.is_empty() && value.bytes().all(|b| is_ident_byte(b) || b == b'.')
 }
 
+/// The end of the identifier that starts at `from`: its characters, and the escapes that spell
+/// characters (a backslash, `u` and the code of the character). The tokenizer has checked the
+/// identifiers of a file, so an escape here is whole.
+fn ident_end(src: &str, from: usize) -> usize {
+	let bytes = src.as_bytes();
+	let mut end = from;
+	while let Some(&b) = bytes.get(end) {
+		if is_ident_byte(b) {
+			end += 1;
+		} else if b == b'\\' && bytes.get(end + 1) == Some(&b'u') {
+			end += 2;
+			if bytes.get(end) == Some(&b'{') {
+				end += src[end..].find('}').map_or(src.len() - end, |at| at + 1);
+			} else {
+				end += 4;
+			}
+		} else {
+			break;
+		}
+	}
+	end.min(src.len())
+}
+
 /// The end of the chain `parts[1..]` after an identifier that ends at
-/// `from`, or `None` when the source does not continue that way.
-fn match_rest(src: &[u8], from: usize, rest: &[&str]) -> Option<usize> {
+/// `from`, or `None` when the source does not continue that way. A part is the name that
+/// the identifier spells: `NODE_\u0045NV` is `NODE_ENV`.
+fn match_rest(src: &str, from: usize, rest: &[&str]) -> Option<usize> {
+	let bytes = src.as_bytes();
 	let skip_ws = |mut i: usize| {
-		while src.get(i).is_some_and(|b| b.is_ascii_whitespace()) {
+		while bytes.get(i).is_some_and(|b| b.is_ascii_whitespace()) {
 			i += 1;
 		}
 		i
@@ -49,14 +75,12 @@ fn match_rest(src: &[u8], from: usize, rest: &[&str]) -> Option<usize> {
 	let mut pos = from;
 	for part in rest {
 		pos = skip_ws(pos);
-		if src.get(pos) != Some(&b'.') {
+		if bytes.get(pos) != Some(&b'.') {
 			return None;
 		}
 		pos = skip_ws(pos + 1);
-		let end = pos + part.len();
-		if src.get(pos..end) != Some(part.as_bytes())
-			|| src.get(end).is_some_and(|b| is_ident_byte(*b))
-		{
+		let end = ident_end(src, pos);
+		if crate::lexer::ident_name(src.get(pos..end)?) != *part {
 			return None;
 		}
 		pos = end;
@@ -86,20 +110,19 @@ pub(crate) fn edits(
 			},
 		})
 		.collect();
-	let bytes = src.as_bytes();
 	let mut out = Vec::new();
 	let mut taken_until = 0;
 	for &(start, end) in refs {
 		if start < taken_until {
 			continue;
 		}
-		let name = &src[start..end];
+		let name = crate::lexer::ident_name(&src[start..end]);
 		// The longest rule that matches wins (`process.env.NODE_ENV` over
 		// `process.env`).
 		let best = rules
 			.iter()
 			.filter(|r| r.parts[0] == name)
-			.filter_map(|r| match_rest(bytes, end, &r.parts[1..]).map(|e| (r, e)))
+			.filter_map(|r| match_rest(src, end, &r.parts[1..]).map(|e| (r, e)))
 			.max_by_key(|(r, _)| r.parts.len());
 		let Some((rule, rule_end)) = best else {
 			continue;
@@ -162,6 +185,37 @@ mod tests {
 				&defs
 			),
 			"a(process.env.OTHER, process.envx, x.process.env.NODE_ENV, 'process.env.NODE_ENV');"
+		);
+	}
+
+	#[test]
+	fn a_name_spelled_with_an_escape_is_the_name_it_spells() {
+		// `proce\u0073s` is `process` when the module runs, in every part of the chain, and the
+		// shorthand of a property
+		let defs = [
+			("process.env.NODE_ENV", "\"production\""),
+			("DEBUG", "true"),
+		];
+		assert_eq!(
+			run(
+				"a(proce\\u0073s.env.NODE_ENV, process.\\u0065nv.NODE_ENV, process.env.NODE_\\u{45}NV);",
+				false,
+				&defs
+			),
+			"a(\"production\", \"production\", \"production\");"
+		);
+		assert_eq!(
+			run("const o = { D\\u0045BUG };", false, &defs),
+			"const o = { DEBUG: true };"
+		);
+		// another name stays, whatever it is spelled with
+		assert_eq!(
+			run(
+				"a(process.env.NODE_ENV\\u0058, process.env.NODE_ENVX);",
+				false,
+				&defs
+			),
+			"a(process.env.NODE_ENV\\u0058, process.env.NODE_ENVX);"
 		);
 	}
 

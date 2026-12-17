@@ -176,6 +176,33 @@ const cases = [
 	'x = (a < b) > c;',
 	'const a = b satisfies C as D;',
 	'enum A { X }'.replace('enum A { X }', 'const a = 1;'),
+	// an arrow function with a return type inside the brackets of the true branch of a
+	// conditional (the colon that ends the branch is outside of them)
+	"x = c ? v.filter((i): i is string => typeof i === 'string') : [];",
+	'x = c ? f(a, (i: unknown): number => 1) : 0;',
+	'x = c ? new F((i): i is string => true) : 0;',
+	'x = c ? [(i): i is string => true] : [];',
+	'x = c ? { f: (i): i is string => true } : {};',
+	'x = c ? (i): number => 1 : 0;',
+	// an ambient module without a body
+	"declare module '*.css';",
+	"declare module 'x'\nconst a = 1;",
+	"declare module 'x' { export const a: number; }\nconst b = 1;",
+	// a brace on the next line is still the body of the module, not a block after a shorthand
+	"declare module 'x'\n{ export const a: number; }\nconst b = 1;",
+	"export declare module 'x';",
+	"declare module 'x'\n(a);",
+	// an arrow function with a return type in the default value of a parameter, in the true
+	// branch of a conditional
+	'x = c ? (a = (i): number => 1) => a : 0;',
+	'x = c ? (a, b = (i): number => 1) => a : 0;',
+	'x = c ? async (a = (i): number => 1) => a : 0;',
+	'x = c ? function (a = (i): number => 1) {} : 0;',
+	'x = c ? ({ a = (i): number => 1 }) => a : 0;',
+	// the name of an ambient namespace or module may have dots
+	'declare namespace A.B { const x: number; }\nconst y = 1;',
+	'declare namespace A.B.C { function f(): void; }',
+	'export declare namespace A.B { const x: number; }',
 ];
 
 rmSync(outDir, { recursive: true, force: true });

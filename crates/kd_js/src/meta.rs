@@ -8,7 +8,7 @@
 //! and makes no property, so the value read here would not be the one the
 //! module has when it runs.
 
-use crate::lexer::{Kind, Lexer, SyntaxError, Token};
+use crate::lexer::{self, Kind, Lexer, SyntaxError, Token};
 use crate::parser::Parser;
 use crate::strings;
 
@@ -85,7 +85,8 @@ pub fn extract_meta(src: &str, jsx: bool, ts: bool) -> Result<Option<Const>, Syn
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
-	/// The name of the property (a string key is decoded).
+	/// The name of the property (the escapes of a string key, and of a key that is an
+	/// identifier, are decoded: `t\u0069tle` is `title`).
 	pub key: String,
 	pub key_start: usize,
 	pub key_end: usize,
@@ -319,19 +320,17 @@ impl<'s> Eval<'s> {
 		))
 	}
 
-	/// [`Eval::check_key`] for the key that is a bare identifier, whose text is as it is written.
-	/// An identifier may spell a character as an escape (a backslash, `u` and the code of the
-	/// character), as a string does, and the key is the character: written that way, `__proto__`
-	/// sets the prototype too.
-	///
-	/// Only the check reads the escapes. The key that is kept is still the text as written (a
-	/// key spelled with an escape is read under that spelling, which the module does not do):
-	/// that is an older gap, and it is not what this check is for.
-	fn check_ident_key(&self, raw: &str) -> R<()> {
-		if raw.contains('\\') {
-			return self.check_key(&strings::decode(&format!("\"{raw}\"")));
-		}
-		self.check_key(raw)
+	/// The key that is the bare identifier at the current token, and what `__proto__` checks
+	/// ([`Eval::check_key`]). An identifier may spell a character as an escape (a backslash,
+	/// `u` and the code of the character), as a string does, and the key is the character, as
+	/// the module has it when it runs: `t\u0069tle` is `title`, and `\u005f_proto__` is the key
+	/// that sets the prototype. The token comes from the tokenizer, which has already refused
+	/// an escape that is no character of an identifier, so decoding it cannot fail (a token
+	/// that did not come from it would have to be checked here).
+	fn ident_key(&self) -> R<String> {
+		let key = lexer::ident_name(self.text()).into_owned();
+		self.check_key(&key)?;
+		Ok(key)
 	}
 
 	/// Refuses the key `__proto__` (at the key, which is the current token; `key` is the key as
@@ -485,8 +484,7 @@ impl<'s> Eval<'s> {
 			}
 			let key = match self.tok.kind {
 				Kind::Ident => {
-					let k = self.text().to_owned();
-					self.check_ident_key(&k)?;
+					let k = self.ident_key()?;
 					self.advance()?;
 					k
 				}
@@ -540,8 +538,7 @@ impl<'s> Eval<'s> {
 			let key_start = self.tok.start;
 			let key = match self.tok.kind {
 				Kind::Ident => {
-					let k = self.text().to_owned();
-					self.check_ident_key(&k)?;
+					let k = self.ident_key()?;
 					self.advance()?;
 					k
 				}
@@ -721,6 +718,79 @@ mod tests {
 			let why = error(src);
 			assert!(why.starts_with(at), "{src}: {why}");
 			assert!(why.contains("`__proto__`"), "{src}: {why}");
+		}
+	}
+
+	#[test]
+	fn a_key_written_with_an_escape_is_the_character_it_spells() {
+		// as the module has it when it runs: `title` and `a` (the later `a` wins)
+		let key = |k: &str, v: Const| (k.to_string(), v);
+		assert_eq!(
+			meta(r"export const meta = { t\u0069tle: 'X' };"),
+			Const::Object(vec![key("title", Const::Str("X".into()))])
+		);
+		assert_eq!(
+			meta(r"export const meta = { \u{74}itle: 1, a: { b\u0063: 2 }, tru\u0065: 3 };"),
+			Const::Object(vec![
+				key("title", Const::Num(1.0)),
+				key("a", Const::Object(vec![key("bc", Const::Num(2.0))])),
+				key("true", Const::Num(3.0)),
+			])
+		);
+	}
+
+	#[test]
+	fn the_same_key_with_and_without_an_escape_is_one_key_and_the_later_value_wins() {
+		let key = |k: &str, v: Const| (k.to_string(), v);
+		assert_eq!(
+			meta(r"export const meta = { a: 1, \u0061: 2, b: 3 };"),
+			Const::Object(vec![key("a", Const::Num(2.0)), key("b", Const::Num(3.0))])
+		);
+		assert_eq!(
+			meta(r"export const meta = { a: { \u0062: 1, b: 2 } };"),
+			Const::Object(vec![key(
+				"a",
+				Const::Object(vec![key("b", Const::Num(2.0))])
+			)])
+		);
+	}
+
+	#[test]
+	fn a_key_with_an_escape_that_is_no_identifier_character_is_an_error() {
+		// JavaScript refuses these as syntax; none of them may panic or be read as a key
+		for src in [
+			r"export const meta = { a\u0020b: 1 };",
+			r"export const meta = { \u0031a: 1 };",
+			r"export const meta = { \uZZZZ: 1 };",
+			// a quote cannot be in an identifier: the key is decoded as the text of a string
+			r"export const meta = { a\u0022b: 1 };",
+			r"export const meta = { a\u{27}b: 1 };",
+			"export const meta = { \\u\u{65e5}\u{672c}: 1 };",
+			"export const meta = { a: { b\\u\u{65e5}: 1 } };",
+		] {
+			assert!(extract_meta(src, false, true).is_err(), "{src}");
+			assert!(locate_meta(src, false, true).is_err(), "{src}");
+		}
+	}
+
+	#[test]
+	fn the_name_meta_may_be_spelled_with_an_escape_too() {
+		// the module binds `meta` all the same
+		assert_eq!(
+			meta(r"export const m\u0065ta = { a: 1 };"),
+			Const::Object(vec![("a".to_string(), Const::Num(1.0))])
+		);
+	}
+
+	#[test]
+	fn a_literal_spelled_with_an_escape_is_not_a_literal() {
+		// JavaScript reads `tru\u0065` as an identifier, which is a variable and not `true`:
+		// the value has to be written itself, whatever the key is
+		for src in [
+			r"export const meta = { a: tru\u0065 };",
+			r"export const meta = { a: nul\u006c };",
+		] {
+			assert!(error(src).contains("write the value itself"), "{src}");
 		}
 	}
 
