@@ -6478,11 +6478,11 @@ __metadata:
   linkType: hard
 
 "fastq@npm:^1.6.0":
-  version: 1.20.3
-  resolution: "fastq@npm:1.20.3"
+  version: 1.20.4
+  resolution: "fastq@npm:1.20.4"
   dependencies:
     reusify: "npm:^1.0.4"
-  checksum: 10c0/ad055a1b50f7ec9142d2e13699ad6c4d1fa9fea1d947fff89de1b5ea3825223e9a626c359b3a0f21aefbe093cc2a9e92a91e068f982a2b176af16b9ea430ffc5
+  checksum: 10c0/b2b2b99589e322aff5b3f78b1c2d299dc6571f7f7831354df3e9a5642f82bff51e30d49024b54a5ed95ebd27e43285b95e472242cda0b39e8002fae2a8f23b6d
   languageName: node
   linkType: hard
 
@@ -8924,12 +8924,12 @@ __metadata:
   linkType: hard
 
 "minimatch@npm:^11.0.1":
-  version: 11.0.12
-  resolution: "minimatch@npm:11.0.12"
+  version: 11.0.13
+  resolution: "minimatch@npm:11.0.13"
   dependencies:
     "@isaacs/nonrecursive-glob-match": "npm:^1.1.0"
     brace-expansion: "npm:^5.0.12"
-  checksum: 10c0/b223b4a53e35af58dff361c277abcdda8ad78333c30fb15944337322d8eb383075b90047bdbac42932212a79eec4fc4d214b2f639012e50741c8a5ae4b7a1a39
+  checksum: 10c0/4f6e8c5f2a0832c24827452e30006566542ee799146badf286fb15981ba2569d215c42cf975514730b93328a13a172c24d1a6362af3ae09244899efc6edfe308
   languageName: node
   linkType: hard
 
@@ -10499,7 +10499,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"postcss@npm:^8.0.0, postcss@npm:^8.5.34":
+"postcss@npm:^8.0.0, postcss@npm:^8.5.35":
   version: 8.5.35
   resolution: "postcss@npm:8.5.35"
   dependencies:
@@ -11923,9 +11923,9 @@ __metadata:
   linkType: hard
 
 "tar@npm:^8.0.2":
-  version: 8.1.7
-  resolution: "tar@npm:8.1.7"
-  checksum: 10c0/58a86ff76dc84a473b10fda1b42e1c52cf7813e48740ae864fe0468946f02cdab782a6cd1915d421b3a1ab23b3248bf62915ebcf22a843d50c17a8c4f117aa66
+  version: 8.1.8
+  resolution: "tar@npm:8.1.8"
+  checksum: 10c0/e32426b6256d49d1247b6c0c9b641252d475281a4cbde9e9addba5049c18336747b7bbf2a30a17672f7247557584f8ba2599b14463aa9eaaab402930a1a038d5
   languageName: node
   linkType: hard
 
@@ -12370,21 +12370,21 @@ __metadata:
   languageName: node
   linkType: hard
 
-"tldts-core@npm:^7.6.7":
-  version: 7.6.7
-  resolution: "tldts-core@npm:7.6.7"
-  checksum: 10c0/fdcb7cd7bed409d760e256be17ed2c8a0c9e29b1775eb78538bfbf9d7e712fd8fa9a517a42dfa7439c78a3f016331bb34895b37cde8bef67213a37ab05766160
+"tldts-core@npm:^7.6.8":
+  version: 7.6.8
+  resolution: "tldts-core@npm:7.6.8"
+  checksum: 10c0/d723245fbe40b6946b2e31d03a2a347215bbe83a11ffa80e0b5fedcde5ee3a6f3224a047a9d63a74d26cf21890e7de4612e46d6c32d4dfacbc044193d6cbb7b4
   languageName: node
   linkType: hard
 
 "tldts@npm:^7.0.5":
-  version: 7.6.7
-  resolution: "tldts@npm:7.6.7"
+  version: 7.6.8
+  resolution: "tldts@npm:7.6.8"
   dependencies:
-    tldts-core: "npm:^7.6.7"
+    tldts-core: "npm:^7.6.8"
   bin:
     tldts: bin/cli.js
-  checksum: 10c0/66c3a207b99f20cd4e8cc5f5e48efa2d0a95428c92b9c67ef509fabd9eec13e24b5c0f3dec2dcdf0656b96618af36e33b43d764405f4b3398b34cbb03e6f9b52
+  checksum: 10c0/cb2ba1136295aaae4fbebed138651bc11c2001880b46c3b281f8449968bdd8064f88f503f593cc03ef1bd165f9f24edc8474113e8e061919fdbb35d36b17a75c
   languageName: node
   linkType: hard
 
@@ -12965,14 +12965,14 @@ __metadata:
   linkType: hard
 
 "vite@npm:^6.0.0 || ^7.0.0 || ^8.0.0":
-  version: 8.4.2
-  resolution: "vite@npm:8.4.2"
+  version: 8.4.3
+  resolution: "vite@npm:8.4.3"
   dependencies:
     fsevents: "npm:~2.3.3"
     lightningcss: "npm:^1.33.0"
     napi-windows-process-start-time: "npm:^0.1.0"
     picomatch: "npm:^4.0.7"
-    postcss: "npm:^8.5.34"
+    postcss: "npm:^8.5.35"
     rolldown: "npm:~1.4.0"
     tinyglobby: "npm:^0.2.17"
   peerDependencies:
@@ -13020,7 +13020,7 @@ __metadata:
       optional: true
   bin:
     vite: bin/vite.js
-  checksum: 10c0/9611054ef118f9dc8ff1799ed3a3fe596620d2b7c976bd3df4ba6ea2ae88c4a3ff4fa1f15e4b6b520a04893101c231152a8eec85c8584d14300cb760ace669a0
+  checksum: 10c0/7e0c7b1e83d0389c26e00b24f68c1c368f3cc3913c29027eee030a1f79e29f134893c7acfe8acefb24c559585f1d6fb22f1858a2b84d0749b272e0b97f3774c8
   languageName: node
   linkType: hard
 
