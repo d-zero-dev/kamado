@@ -236,9 +236,12 @@ impl Parser<'_> {
 
 	fn arguments(&mut self) -> R<()> {
 		self.expect_p("(")?;
-		let outer = (self.no_in, self.in_params);
+		let outer = (self.no_in, self.in_params, self.in_cond_true);
 		self.no_in = false;
 		self.in_params = false;
+		// the colon that ends a conditional is not one that is inside the brackets (nor inside the
+		// brackets of an array, an object, or the parameters of a function)
+		self.in_cond_true = false;
 		while !self.is_p(")") {
 			self.eat_p("...")?;
 			self.assign()?;
@@ -246,7 +249,7 @@ impl Parser<'_> {
 				self.expect_p(",")?;
 			}
 		}
-		(self.no_in, self.in_params) = outer;
+		(self.no_in, self.in_params, self.in_cond_true) = outer;
 		self.advance()
 	}
 
@@ -412,9 +415,11 @@ impl Parser<'_> {
 
 	fn array_literal(&mut self) -> R<()> {
 		self.expect_p("[")?;
-		let outer = (self.no_in, self.in_params);
+		let outer = (self.no_in, self.in_params, self.in_cond_true);
 		self.no_in = false;
 		self.in_params = false;
+		// as in `arguments`: the colon of a conditional is not inside the brackets
+		self.in_cond_true = false;
 		while !self.is_p("]") {
 			if self.is_p(",") {
 				self.advance()?;
@@ -426,22 +431,24 @@ impl Parser<'_> {
 				self.expect_p(",")?;
 			}
 		}
-		(self.no_in, self.in_params) = outer;
+		(self.no_in, self.in_params, self.in_cond_true) = outer;
 		self.advance()
 	}
 
 	fn object_literal(&mut self) -> R<()> {
 		self.expect_p("{")?;
-		let outer = (self.no_in, self.in_params);
+		let outer = (self.no_in, self.in_params, self.in_cond_true);
 		self.no_in = false;
 		self.in_params = false;
+		// as in `arguments`: the colon of a conditional is not inside the brackets
+		self.in_cond_true = false;
 		while !self.is_p("}") {
 			self.object_member()?;
 			if !self.is_p("}") {
 				self.expect_p(",")?;
 			}
 		}
-		(self.no_in, self.in_params) = outer;
+		(self.no_in, self.in_params, self.in_cond_true) = outer;
 		self.advance()
 	}
 
