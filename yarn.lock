@@ -8285,7 +8285,7 @@ __metadata:
     kamado-v2: "npm:kamado@2.0.0-alpha.17"
     lerna: "npm:10.1.3"
     markuplint: "npm:5.9.0"
-    mdn-data: "npm:2.38.1"
+    mdn-data: "npm:2.39.0"
     npm-run-all2: "npm:9.1.0"
     oxfmt: "npm:0.83.0"
     oxlint: "npm:1.98.0"
@@ -9083,10 +9083,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"mdn-data@npm:2.38.1":
-  version: 2.38.1
-  resolution: "mdn-data@npm:2.38.1"
-  checksum: 10c0/886034b9f32b3fcbb765ee63a509a80a2f4865b07918f3bea379360071d60ca0ec8ed05418777df25b99171fd542dd3012f318769e72eb477d77d66c03847623
+"mdn-data@npm:2.39.0":
+  version: 2.39.0
+  resolution: "mdn-data@npm:2.39.0"
+  checksum: 10c0/5706357372f977ffd1ac44d7f7bb3949c6dd1248641394f3e1422f127efef89097335516a05e1f41dc80125069605dd36b1a9c939ccb5b96a0ab2d5ddbde8c7d
   languageName: node
   linkType: hard
 
