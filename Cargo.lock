@@ -62,6 +62,9 @@ version = "3.0.0-alpha.8"
 [[package]]
 name = "kd_js"
 version = "3.0.0-alpha.8"
+dependencies = [
+ "kd_jsonc",
+]
 
 [[package]]
 name = "kd_jsonc"

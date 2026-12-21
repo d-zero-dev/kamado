@@ -10,6 +10,10 @@
 //! Not supported, with a clear error: enums, namespaces, decorators,
 //! parameter properties, `import x = require()` and `export =` (TypeScript
 //! syntax that is not just types).
+//!
+//! The one dependency is `kd_jsonc`: the list of the characters that are not seen
+//! (`kd_jsonc::is_unseen`) is shared with the other writers of values and with the check of names
+//! in `kd_core`, so that `meta_edit` writes the same characters as escapes (`strings::quote_visible`).
 
 pub mod ast;
 mod codegen;
@@ -498,6 +502,15 @@ mod tests {
 			tsx("const x = <html static><head hoist={false}><title>{t}</title></head></html>;");
 		assert!(out.contains("__kd_el(\"html\", { \"static\": true }, () => "));
 		assert!(out.contains("__kd_el(\"head\", { \"hoist\": false }, () => "));
+	}
+
+	#[test]
+	fn a_surrogate_pair_in_a_literal_attribute_is_the_character_it_spells() {
+		// the same string a JavaScript engine reads: one character, not the text `\ud83d\ude00`
+		let out = tsx("const x = <p title={\"\\ud83d\\ude00\"}>b</p>;");
+		assert!(out.contains("<p title=\\\"😀\\\">b</p>"), "{out}");
+		let out = tsx("const x = <p title={\"\\ud83d\"}>b</p>;");
+		assert!(out.contains("\\ud83d"), "{out}");
 	}
 
 	#[test]
