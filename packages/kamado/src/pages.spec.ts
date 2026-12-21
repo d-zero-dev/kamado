@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
-const corePages = vi.fn<(configPath: string, optionsJson: string) => string>();
+const corePages =
+	vi.fn<(configPath: string, optionsJson: string) => { summary: string; map: string }>();
 
 vi.mock('./native.js', () => ({
 	native: () => ({ pages: corePages }),
@@ -39,10 +40,20 @@ const MAP = JSON.stringify({
 	warnings: ['a warning of the plan'],
 });
 
+/**
+ * What the core answers for `map`: the list and, apart from it, its count and warnings.
+ * @param map - The text of the list
+ * @param count - How many pages it has
+ * @param warnings - The warnings of the plan
+ */
+function answerOf(map: string, count: number, warnings: readonly string[] = []) {
+	return { summary: JSON.stringify({ count, warnings }), map };
+}
+
 describe('pages', () => {
 	beforeEach(() => {
 		corePages.mockReset();
-		corePages.mockReturnValue(MAP);
+		corePages.mockReturnValue(answerOf(MAP, 2, ['a warning of the plan']));
 	});
 
 	test('returns the map the core wrote', async () => {
@@ -93,14 +104,52 @@ describe('pages', () => {
 describe('pagesJson', () => {
 	beforeEach(() => {
 		corePages.mockReset();
-		corePages.mockReturnValue(MAP);
+		corePages.mockReturnValue(answerOf(MAP, 2, ['a warning of the plan']));
 	});
 
 	test('gives the text of the core as it is', () => {
-		expect(pagesJson('/s/kamado.config.jsonc', { incremental: false })).toBe(MAP);
+		expect(pagesJson('/s/kamado.config.jsonc', { incremental: false }).text).toBe(MAP);
 		expect(corePages).toHaveBeenCalledExactlyOnceWith(
 			'/s/kamado.config.jsonc',
 			'{"incremental":false}',
 		);
+	});
+
+	test('takes the count and the warnings from the summary of the core, and does not read the list', () => {
+		// The list is not JSON on purpose: a reader of it would throw.
+		corePages.mockReturnValue(answerOf('not json', 3, ['w1', 'w2']));
+		expect(pagesJson('/s/kamado.config.jsonc')).toEqual({
+			text: 'not json',
+			count: 3,
+			warnings: ['w1', 'w2'],
+		});
+	});
+
+	test('a list without pages and without warnings', () => {
+		corePages.mockReturnValue(answerOf('{"version":1,"pages":[],"warnings":[]}', 0, []));
+		expect(pagesJson('/s/kamado.config.jsonc')).toEqual({
+			text: '{"version":1,"pages":[],"warnings":[]}',
+			count: 0,
+			warnings: [],
+		});
+	});
+
+	test('a summary that is not JSON is an error of the call, not a count of nothing', () => {
+		corePages.mockReturnValue({ summary: 'not json', map: MAP });
+		expect(() => pagesJson('/s/kamado.config.jsonc')).toThrow(SyntaxError);
+	});
+
+	test('an addon that answers with a string, as another build does, is said to be one', () => {
+		corePages.mockReturnValue(MAP as unknown as { summary: string; map: string });
+		expect(() => pagesJson('/s/kamado.config.jsonc')).toThrow(
+			'it is not the build of this package',
+		);
+	});
+
+	test('the two pages and the warning of the list are what the summary tells', () => {
+		const list = pagesJson('/s/kamado.config.jsonc');
+		expect(list.text).toBe(MAP);
+		expect(list.count).toBe(JSON.parse(MAP).pages.length);
+		expect(list.warnings).toEqual(JSON.parse(MAP).warnings);
 	});
 });

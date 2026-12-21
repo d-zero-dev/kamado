@@ -15,6 +15,7 @@ pub mod ast;
 mod codegen;
 mod define;
 mod expr;
+mod id_table;
 mod jsx;
 mod jsx_entities;
 pub mod lexer;
@@ -164,7 +165,7 @@ pub fn compile_function(
 	}
 
 	// Imports: the bindings that are used, taken from the namespaces.
-	let used: HashSet<&str> = parsed.refs.iter().map(|&(s, e)| &src[s..e]).collect();
+	let used = used_names(src, &parsed.refs);
 	let elide = options.ts && options.elide_imports;
 	let mut modules: Vec<ModuleRef> = Vec::new();
 	let mut bindings = String::new();
@@ -397,6 +398,14 @@ pub fn compile(src: &str, options: &Options<'_>) -> Result<Output, SyntaxError> 
 	})
 }
 
+/// The names that the references of a file spell: a name written with an escape (`f\u006fo`) is
+/// the name it spells, as it is when the module runs, and an import binds that name.
+fn used_names<'a>(src: &'a str, refs: &[(usize, usize)]) -> HashSet<std::borrow::Cow<'a, str>> {
+	refs.iter()
+		.map(|&(s, e)| lexer::ident_name(&src[s..e]))
+		.collect()
+}
+
 /// TypeScript drops an import whose bindings are never used as values (they
 /// were only types); so do we, as a whole statement or per specifier.
 fn elide_unused_imports(
@@ -405,7 +414,7 @@ fn elide_unused_imports(
 	refs: &[(usize, usize)],
 	edits: &mut Vec<Edit>,
 ) {
-	let used: HashSet<&str> = refs.iter().map(|&(s, e)| &src[s..e]).collect();
+	let used = used_names(src, refs);
 	for decl in decls {
 		let unused: Vec<&ast::ImportBinding> = decl
 			.bindings
@@ -455,20 +464,22 @@ mod tests {
 		.code
 	}
 
-	fn js_error(src: &str) -> String {
+	fn js_result(src: &str, jsx: bool) -> Result<Output, SyntaxError> {
 		compile(
 			src,
 			&Options {
 				runtime: "file:///rt.js",
-				jsx: true,
+				jsx,
 				ts: true,
 				elide_imports: true,
 				rewrite: &|_| None,
 				define: &[],
 			},
 		)
-		.unwrap_err()
-		.to_string()
+	}
+
+	fn js_error(src: &str) -> String {
+		js_result(src, true).unwrap_err().to_string()
 	}
 
 	#[test]
@@ -646,6 +657,23 @@ mod tests {
 	}
 
 	#[test]
+	fn an_import_used_by_a_name_spelled_with_an_escape_is_used() {
+		// `f\u006fo` is `foo` when the module runs: the import is not unused, and the name that
+		// the import binds is the character that its own escape spells, too
+		let out = function_of(
+			"import { foo, b\\u0061r } from './x';\nexport default () => <p>{f\\u006fo()}{bar()}</p>;\n",
+		)
+		.unwrap();
+		assert!(
+			out.code.contains("const { foo, bar } = __kd_mods[0];"),
+			"{}",
+			out.code
+		);
+		let out = function_of("import { foo } from './x';\nexport default () => <p />;\n").unwrap();
+		assert!(out.modules.is_empty());
+	}
+
+	#[test]
 	fn what_cannot_be_a_function_is_left_to_the_module_compiler() {
 		assert!(function_of("export * from './a';\n").is_none());
 		assert!(function_of("export { a } from './a';\n").is_none());
@@ -670,5 +698,73 @@ mod tests {
 	#[test]
 	fn syntax_errors_name_line_and_column() {
 		assert!(js_error("const a = 1;\nconst b = ;\n").starts_with("2:11:"));
+	}
+
+	#[test]
+	fn the_name_of_a_jsx_tag_has_the_characters_of_an_identifier() {
+		// a JSX name is an identifier that may also have `-`: `a·` is a name, and `a²` is not
+		assert!(js_result("const x = <a\u{b7}b-c />;", true).is_ok());
+		// at the character that is no part of the name (an escape is no part of a
+		// JSX name either: it is not written in one)
+		assert_eq!(
+			js_error("const x = <a\u{b2} />;"),
+			"1:13: unexpected character '\u{b2}'"
+		);
+	}
+
+	#[test]
+	fn a_private_name_with_an_escape_is_read_as_a_name_and_checked_as_one() {
+		assert!(js_result("class A { #\\u0061 = 1; m() { return this.#a; } }", false).is_ok());
+		assert!(js_error("class A { #\\u0020 = 1; }").starts_with("1:12:"));
+	}
+
+	#[test]
+	fn only_declare_module_with_a_name_in_quotes_has_no_body() {
+		assert!(js_result("declare module 'x';", false).is_ok());
+		// `namespace` and `global` always have a body, and so has a module that is named by an
+		// identifier: Node refuses all of them
+		for src in [
+			"declare namespace 'x';",
+			"declare global 'x';",
+			"declare module Foo;",
+		] {
+			assert!(js_error(src).contains("expected `{`"), "{src}");
+		}
+		// a dotted name is made of names
+		assert!(js_result("declare module Foo.Bar { }", false).is_ok());
+		assert!(js_error("declare namespace A. { }").contains("a name"));
+	}
+
+	#[test]
+	fn an_identifier_escape_that_spells_no_identifier_is_a_located_syntax_error() {
+		// the escape that is no escape at all, and the one that spells a character that cannot
+		// be in an identifier, are told apart; the name of a variable, an import and a function
+		// are identifiers as well as a key
+		for (src, at, says) in [
+			(
+				"const a = 1;\nconst b\\u0020c = 2;\n",
+				"2:8:",
+				"cannot be in an identifier",
+			),
+			(
+				"const \\u{110000} = 2;\n",
+				"1:7:",
+				"an escape in an identifier is",
+			),
+			(
+				"import { a\\u0020b } from './x';\n",
+				"1:11:",
+				"cannot be in an identifier",
+			),
+			(
+				"function f\\uZZZZ() {}\n",
+				"1:11:",
+				"an escape in an identifier is",
+			),
+		] {
+			let why = js_error(src);
+			assert!(why.starts_with(at), "{src}: {why}");
+			assert!(why.contains(says), "{src}: {why}");
+		}
 	}
 }

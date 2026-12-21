@@ -1,0 +1,1 @@
+x = c ? new F((i): i is string => true) : 0;

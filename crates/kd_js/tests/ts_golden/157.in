@@ -1,0 +1,2 @@
+declare namespace A.B { const x: number; }
+const y = 1;

@@ -61,10 +61,13 @@ describe('the edits the core accepts', () => {
 });
 
 describe('the fields of a page of the list', () => {
+	// The members of an entry are written by `write_entry_open`, one string literal each
+	// (`{"url":`, `,"inputPath":`, ...). Every `name":` in the function is a member, whichever
+	// way its literal is written (raw, escaped, or in a `format!`).
 	const text = source('crates/kd_core/src/page_map.rs');
-	const start = text.indexOf('fn entry_json(');
-	const end = text.indexOf('#[cfg(test)]', start);
-	const written = [...text.slice(start, end).matchAll(/\(\s*"(\w+)"\.to_owned\(\)/g)]
+	const start = text.indexOf('fn write_entry_open(');
+	const end = text.indexOf('\n}\n', start);
+	const written = [...text.slice(start, end).matchAll(/(\w+)\\?":/g)]
 		.map((match) => match[1]!)
 		.toSorted();
 
@@ -100,7 +103,7 @@ describe('the answer of the core for a sync', () => {
 		const end = text.indexOf('pub fn sync_locked(', start);
 		expect(end).toBeGreaterThan(start);
 		const body = text.slice(start, end);
-		expect(body).toContain('crate::page_map::entry_json');
+		expect(body).toContain('crate::page_map::write_entry_open');
 		expect(body).toContain('"hashes"');
 		// telling which keys are locked parses every page file, so the list must not do it
 		expect(body).not.toContain('page_json(');

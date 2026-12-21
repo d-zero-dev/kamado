@@ -20,11 +20,14 @@ export interface Native {
 	/** Runs a build; `optionsJson` is a `BuildOptions` object, the result is a report. */
 	build(configPath: string, optionsJson: string): string;
 	/**
-	 * Plans the pages without rendering them; the result is the JSON list of
-	 * the pages (see `PageMap` in `pages.ts`). `optionsJson` takes
+	 * Plans the pages without rendering them; the result is `{ summary, map }`. `map` is the
+	 * JSON list of the pages (see `PageMap` in `pages.ts`); `summary` is the JSON
+	 * `{"count":N,"warnings":[...]}`, so that a caller that only writes the list has no need to
+	 * read it to tell how many pages it has. Both are strings, like the result of every other
+	 * function here: the addon makes no array for a few warnings. `optionsJson` takes
 	 * `incremental` and `cacheDir`.
 	 */
-	pages(configPath: string, optionsJson: string): string;
+	pages(configPath: string, optionsJson: string): { summary: string; map: string };
 	/**
 	 * Plans a build and compiles the JSX modules. The result is JSON:
 	 * `{ handle, jobs, context, scripts }` (see `Prepared` in `build.ts`).

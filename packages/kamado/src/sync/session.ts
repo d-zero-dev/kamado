@@ -142,8 +142,8 @@ export interface PrepareRequest {
  * @param page - A page of the list the core gave
  */
 function entryOf(page: Snapshot['pages'][number]): Record<string, unknown> {
-	const { hashes, ...entry } = page;
-	void hashes;
+	const entry: Record<string, unknown> = { ...page };
+	delete entry.hashes;
 	return entry;
 }
 

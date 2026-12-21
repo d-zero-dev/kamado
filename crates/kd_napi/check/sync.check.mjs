@@ -424,7 +424,9 @@ function rowsFrom(next, snapshot) {
 	// the order of the rows means nothing
 	for (let i = rows.length - 1; i > 0; i -= 1) {
 		const j = Math.floor(next() * (i + 1));
-		[rows[i], rows[j]] = [rows[j], rows[i]];
+		const swapped = rows[i];
+		rows[i] = rows[j];
+		rows[j] = swapped;
 	}
 	return { rows, exchanged, bodies };
 }
@@ -1118,6 +1120,46 @@ test('law 5: the key __proto__ is written as a key in a front matter and in page
 			}
 		}
 		assert.equal({}.polluted, undefined);
+	} finally {
+		opened.close();
+		rmSync(site.root, { recursive: true, force: true });
+	}
+});
+
+test('law 5: a key of a module that is spelled with an escape is the character it spells, read and written', async () => {
+	const site = makeSite();
+	mkdirSync(path.join(site.root, 'src/esc'), { recursive: true });
+	const file = path.join(site.root, 'src/esc/page.tsx');
+	// as the module has it when it runs: the keys `title` and `a` (the later `a` wins)
+	writeFileSync(
+		file,
+		String.raw`export const m\u0065ta = { t\u0069tle: 'X', a: 1, \u0061: 2 };
+export default () => null;
+`,
+	);
+	const opened = open(site);
+	try {
+		const url = opened
+			.pages()
+			.pages.find((p) => p.inputPath.endsWith('esc/page.tsx')).url;
+		assert.deepEqual(opened.pages().pages.find((p) => p.url === url).meta, {
+			title: 'X',
+			a: 2,
+		});
+		// a value is written to the member that the key names, and no key is added
+		const rows = given(opened.pages()).map((entry) =>
+			entry.url === url ? { ...entry, meta: { ...entry.meta, title: 'Y' } } : entry,
+		);
+		const prepared = await prepare(opened, site, scriptReturning(site, rows));
+		assert.equal(prepared.kind, 'review');
+		const applied = prepared.apply();
+		assert.equal(applied.ok, true, JSON.stringify(applied));
+		assert.equal(
+			readFileSync(file, 'utf8'),
+			String.raw`export const m\u0065ta = { t\u0069tle: 'Y', a: 1, \u0061: 2 };
+export default () => null;
+`,
+		);
 	} finally {
 		opened.close();
 		rmSync(site.root, { recursive: true, force: true });

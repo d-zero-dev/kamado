@@ -1,0 +1,1 @@
+x = c ? async (a = (i): number => 1) => a : 0;

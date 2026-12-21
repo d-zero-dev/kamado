@@ -10,7 +10,8 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
 	Eof,
-	/// An identifier or a keyword; the parser compares the text.
+	/// An identifier or a keyword; the parser compares the text. The text is as written: a name
+	/// spelled with an escape is compared by [`ident_name`], which decodes it.
 	Ident,
 	/// `#name`.
 	Private,
@@ -79,28 +80,67 @@ pub struct Lexer<'s> {
 	pub pos: usize,
 }
 
-const PUNCTS: [&str; 59] = [
+const PUNCTS: [&str; 58] = [
 	">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=", "=>", "==", "!=",
 	"<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
 	"<<", ">>", "**", "{", "}", "(", ")", "[", "]", ";", ",", "<", ">", "+", "-", "*", "/", "%",
-	"&", "|", "^", "!", "~", "?", ":", "=", ".", "@", "\\",
+	"&", "|", "^", "!", "~", "?", ":", "=", ".", "@",
 ];
 
+/// The name that the text of an identifier token spells: the text itself, or, if it has an
+/// escape, the characters that the escapes spell (`m\u0065ta` is `meta`, as it is when the
+/// module runs). The tokenizer refuses an escape that spells no identifier, so a token that came
+/// from it always decodes; the text of anything else has to be checked by its reader.
+///
+/// # Example
+///
+/// ```
+/// use kd_js::lexer::ident_name;
+/// assert_eq!(ident_name(r"m\u0065ta"), "meta");
+/// assert_eq!(ident_name("meta"), "meta");
+/// ```
+pub fn ident_name(text: &str) -> std::borrow::Cow<'_, str> {
+	if text.contains('\\') {
+		std::borrow::Cow::Owned(crate::strings::decode(&format!("\"{text}\"")))
+	} else {
+		std::borrow::Cow::Borrowed(text)
+	}
+}
+
+/// Whether `c` can start an identifier: `$`, `_`, or a character with the Unicode property
+/// ID_Start (what ECMAScript names for an identifier; the table is generated, from Node, by
+/// `scripts/generate-js-identifier-table.mjs`).
 pub fn is_id_start(c: char) -> bool {
-	c == '$' || c == '_' || c.is_ascii_alphabetic() || (!c.is_ascii() && c.is_alphabetic())
+	if c.is_ascii() {
+		return c == '$' || c == '_' || c.is_ascii_alphabetic();
+	}
+	in_ranges(&crate::id_table::ID_START, c)
 }
 
+/// Whether `c` can be in an identifier after its first character: what starts one, a digit, or a
+/// character with the property ID_Continue, and the zero width non-joiner and joiner (which
+/// ECMAScript adds to ID_Continue).
 pub fn is_id_part(c: char) -> bool {
-	c == '$'
-		|| c == '_'
-		|| c.is_ascii_alphanumeric()
-		|| c == '\u{200C}'
-		|| c == '\u{200D}'
-		|| (!c.is_ascii() && (c.is_alphanumeric() || is_combining(c)))
+	if c.is_ascii() {
+		return c == '$' || c == '_' || c.is_ascii_alphanumeric();
+	}
+	c == '\u{200C}' || c == '\u{200D}' || in_ranges(&crate::id_table::ID_CONTINUE, c)
 }
 
-fn is_combining(c: char) -> bool {
-	matches!(c as u32, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0x0900..=0x0903 | 0x093A..=0x094F | 0x3099..=0x309A)
+/// Whether `c` is in one of the inclusive ranges, which are in order and do not overlap.
+fn in_ranges(ranges: &[(u32, u32)], c: char) -> bool {
+	let c = c as u32;
+	ranges
+		.binary_search_by(|&(first, last)| {
+			if last < c {
+				std::cmp::Ordering::Less
+			} else if first > c {
+				std::cmp::Ordering::Greater
+			} else {
+				std::cmp::Ordering::Equal
+			}
+		})
+		.is_ok()
 }
 
 fn is_line_terminator(c: char) -> bool {
@@ -240,9 +280,11 @@ impl<'s> Lexer<'s> {
 			}
 			b'#' => {
 				let mut end = start + 1;
+				// the name after `#` may start with an escape, which is no `is_id_start` character
+				// by itself: `ident_end` checks what it spells
 				let first = self.char_at(end);
-				if first.is_some_and(is_id_start) {
-					end = self.ident_end(end);
+				if first.is_some_and(|c| is_id_start(c) || c == '\\') {
+					end = self.ident_end(end)?;
 					self.pos = end;
 					return Ok(make(Kind::Private, end, ""));
 				}
@@ -253,7 +295,7 @@ impl<'s> Lexer<'s> {
 		if let Some(c) = self.char_at(start)
 			&& (is_id_start(c) || c == '\\')
 		{
-			let end = self.ident_end(start);
+			let end = self.ident_end(start)?;
 			self.pos = end;
 			return Ok(make(Kind::Ident, end, ""));
 		}
@@ -276,27 +318,81 @@ impl<'s> Lexer<'s> {
 		))
 	}
 
-	fn ident_end(&self, from: usize) -> usize {
+	/// The end of the identifier that starts at `from` (whose first character the caller has
+	/// checked, unless it is a backslash).
+	///
+	/// A character may be spelled as an escape (a backslash, `u` and the code of the character,
+	/// four digits or braces). The escape that is accepted is the one JavaScript accepts: the code
+	/// must be a character that can be in an identifier at that place. A text that only looks like an
+	/// escape (`a\u0020b`, `\uZZZZ`, a lone surrogate, `a\x61`) is a syntax error, as it is in
+	/// JavaScript, so a reader of the source never takes it for the name that it does not
+	/// spell. Reading the escape character by character also keeps the end of the token on the
+	/// boundary of a character.
+	fn ident_end(&self, from: usize) -> Result<usize, SyntaxError> {
 		let mut end = from;
 		while let Some(c) = self.char_at(end) {
 			if is_id_part(c) {
 				end += c.len_utf8();
-			} else if c == '\\' && self.bytes.get(end + 1) == Some(&b'u') {
-				// `\uXXXX` or `\u{...}` in an identifier.
-				end += 2;
-				if self.bytes.get(end) == Some(&b'{') {
-					while self.bytes.get(end).is_some_and(|&b| b != b'}') {
-						end += 1;
-					}
-					end += 1;
+			} else if c == '\\' {
+				let (spelled, next) = self.escape_at(end)?;
+				let allowed = if end == from {
+					is_id_start(spelled)
 				} else {
-					end += 4;
+					is_id_part(spelled)
+				};
+				if !allowed {
+					return Err(self.error(
+						end,
+						"this escape spells a character that cannot be in an identifier here",
+					));
 				}
+				end = next;
 			} else {
 				break;
 			}
 		}
-		end.min(self.src.len())
+		Ok(end)
+	}
+
+	/// The character that the escape at `at` (a backslash) spells in an identifier, and where
+	/// the escape ends.
+	fn escape_at(&self, at: usize) -> Result<(char, usize), SyntaxError> {
+		let bad = || {
+			self.error(
+				at,
+				"an escape in an identifier is `\\u` and four hexadecimal digits, or `\\u{` and the code of a character in braces",
+			)
+		};
+		// What the escape is made of, to say where it ends: the backslash and the `u`, then the
+		// digits (and the braces around them).
+		const OPENING: usize = "\\u".len();
+		let body = self.src[at + 1..].strip_prefix('u').ok_or_else(bad)?;
+		let (digits, consumed) = match body.strip_prefix('{') {
+			Some(braced) => {
+				// the digits end at the first character that is none, so that a `\u{` without its
+				// brace is refused without a look at the rest of the source
+				let digits_len = braced
+					.find(|c: char| !c.is_ascii_hexdigit())
+					.filter(|&n| braced[n..].starts_with('}'))
+					.ok_or_else(bad)?;
+				(
+					&braced[..digits_len],
+					OPENING + "{".len() + digits_len + "}".len(),
+				)
+			}
+			None => {
+				let digits = body.get(..4).ok_or_else(bad)?;
+				(digits, OPENING + digits.len())
+			}
+		};
+		if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+			return Err(bad());
+		}
+		let spelled = u32::from_str_radix(digits, 16)
+			.ok()
+			.and_then(char::from_u32)
+			.ok_or_else(bad)?;
+		Ok((spelled, at + consumed))
 	}
 
 	fn number(&mut self, start: usize, nl_before: bool) -> Result<Token, SyntaxError> {
@@ -480,6 +576,18 @@ mod tests {
 		}
 	}
 
+	/// The first error of reading all of `src`, or `None` if it is read to the end.
+	fn first_error(src: &str) -> Option<SyntaxError> {
+		let mut lexer = Lexer::new(src);
+		loop {
+			match lexer.next() {
+				Ok(tok) if tok.kind == Kind::Eof => return None,
+				Ok(_) => {}
+				Err(e) => return Some(e),
+			}
+		}
+	}
+
 	#[test]
 	fn punctuators_are_matched_longest_first() {
 		let t = tokens("a >>>= b ?? c ?.d ... =>");
@@ -551,6 +659,169 @@ mod tests {
 		lexer.next().unwrap();
 		let err = lexer.next().unwrap_err();
 		assert_eq!((err.line, err.column), (2, 3));
+	}
+
+	#[test]
+	fn an_identifier_may_spell_a_character_as_an_escape() {
+		for src in [
+			r"\u0061",
+			r"\u{61}bc",
+			r"a\u200d",
+			r"a\u0062c",
+			r"a\u0030",
+			r"\u{0000061}",
+			r"\u0024a",
+			r"\u005fa",
+			r"a\u0300",
+		] {
+			assert_eq!(tokens(src), [(Kind::Ident, src.to_owned())], "{src}");
+		}
+		for src in [r"#a\u0062", r"#\u0061", r"#\u{61}b"] {
+			assert_eq!(tokens(src), [(Kind::Private, src.to_owned())], "{src}");
+		}
+	}
+
+	#[test]
+	fn the_characters_of_an_identifier_are_the_ones_of_id_start_and_id_continue() {
+		// as `a²` is no name in JavaScript (U+00B2 is a number, not a letter) and `a·` is one
+		// (U+00B7 continues an identifier, as it does in Catalan)
+		for src in [
+			"a\u{b7}",
+			r"a\u00b7",
+			r"\u2118",
+			"\u{2118}",
+			"\u{1d49c}x",
+			"a\u{1d7d8}",
+			r"a\u{1d7d8}",
+			"変数1",
+			"\u{e9}t\u{e9}",
+		] {
+			assert_eq!(tokens(src), [(Kind::Ident, src.to_owned())], "{src:?}");
+		}
+		for src in [
+			"a\u{b2}",
+			r"a\u00b2",
+			"\u{1d7d8}a",
+			r"\u{1d7d8}a",
+			"\u{b7}a",
+			r"\u00b7a",
+			"a\u{2118}\u{d7}",
+		] {
+			let outcome = first_error(src);
+			assert!(outcome.is_some(), "{src:?} was accepted as an identifier");
+		}
+	}
+
+	#[test]
+	fn what_starts_an_identifier_and_what_continues_it() {
+		// the middle dot, the superscript two, the zero width joiner and a combining mark only
+		// continue; a letter of the supplementary planes, and `\u{2118}` (which ID_Start has as
+		// Other_ID_Start), start
+		for (c, start, part) in [
+			('a', true, true),
+			('$', true, true),
+			('_', true, true),
+			('7', false, true),
+			('-', false, false),
+			('\u{b7}', false, true),
+			('\u{b2}', false, false),
+			('\u{200c}', false, true),
+			('\u{200d}', false, true),
+			('\u{300}', false, true),
+			('\u{2118}', true, true),
+			('\u{1d49c}', true, true),
+			('\u{1d7d8}', false, true),
+			('\u{d7}', false, false),
+			('\u{10ffff}', false, false),
+		] {
+			assert_eq!(is_id_start(c), start, "start: U+{:x}", c as u32);
+			assert_eq!(is_id_part(c), part, "part: U+{:x}", c as u32);
+		}
+		assert!(first_error("\u{200d}a").is_some());
+		assert!(first_error("a\u{200d}").is_none());
+	}
+
+	#[test]
+	fn the_search_in_the_ranges_finds_what_a_linear_search_finds() {
+		use crate::id_table::{ID_CONTINUE, ID_START};
+		// both ends of every range, and the characters next to them: the places where a
+		// binary search is wrong when it is
+		for table in [&ID_START[..], &ID_CONTINUE[..]] {
+			let linear = |code: u32| {
+				table
+					.iter()
+					.any(|&(first, last)| first <= code && code <= last)
+			};
+			for &(first, last) in table {
+				for code in [first - 1, first, last, last + 1] {
+					if let Some(c) = char::from_u32(code) {
+						assert_eq!(in_ranges(table, c), linear(code), "U+{code:x}");
+					}
+				}
+			}
+			assert!(!in_ranges(table, '\u{7f}'));
+			assert!(!in_ranges(table, char::MAX));
+		}
+	}
+
+	#[test]
+	fn the_tables_of_id_start_and_id_continue_are_in_order() {
+		use crate::id_table::{ID_CONTINUE, ID_START};
+		for table in [&ID_START[..], &ID_CONTINUE[..]] {
+			assert!(table[0].0 >= 0x80, "ASCII is not in the table");
+			for range in table {
+				assert!(range.0 <= range.1);
+			}
+			for pair in table.windows(2) {
+				assert!(pair[0].1 + 1 < pair[1].0, "{pair:?} overlap or touch");
+			}
+		}
+		// every start is a continuation
+		for &(first, last) in &ID_START {
+			for code in first..=last {
+				assert!(is_id_part(char::from_u32(code).unwrap()), "U+{code:x}");
+			}
+		}
+	}
+
+	#[test]
+	fn an_escape_that_is_no_identifier_character_is_a_syntax_error_at_the_escape() {
+		// JavaScript refuses all of these. The tokenizer must neither take them for an
+		// identifier nor cut a multi-byte character in two (`\u` followed by a wide character).
+		// The offset is where the escape starts.
+		for (src, at) in [
+			(r"a\u0020b", 1),
+			(r"\u0031a", 0),
+			(r"a\uZZZZ", 1),
+			(r"\uZZZZ", 0),
+			(r"\uD83D", 0),
+			(r"a\u{D800}", 1),
+			(r"a\u{110000}", 1),
+			(r"a\u{FFFFFFFFF}", 1),
+			(r"a\u{}", 1),
+			(r"a\u{zz}", 1),
+			(r"a\u{61 }", 1),
+			(r"a\u{61", 1),
+			(r"a\u{", 1),
+			(r"a\u12", 1),
+			(r"a\u", 1),
+			(r"a\", 1),
+			(r"\", 0),
+			(r"\ a", 0),
+			(r"\u+061", 0),
+			(r"\u200d", 0),
+			(r"\u0300", 0),
+			("a\\u\u{65e5}\u{672c}", 1),
+			("\\u\u{65e5}\u{672c}", 0),
+			(r"\x", 0),
+			(r"a\x61", 1),
+			(r"#a\u0020b", 2),
+			(r"#\u0020", 1),
+			(r"#\u0031", 1),
+		] {
+			let err = first_error(src).unwrap_or_else(|| panic!("{src:?} was accepted"));
+			assert_eq!((err.line, err.offset), (1, at), "{src:?}");
+		}
 	}
 
 	#[test]

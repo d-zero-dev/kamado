@@ -32,12 +32,12 @@
 		"schema.json"
 	],
 	"dependencies": {
-		"@hono/node-server": "2.1.11",
+		"@hono/node-server": "2.1.13",
 		"esbuild": "0.28.2",
-		"hono": "4.13.23"
+		"hono": "5.0.3"
 	},
 	"devDependencies": {
-		"@types/node": "26.6.11",
+		"@types/node": "26.6.12",
 		"@types/react": "19.3.3",
 		"@types/react-dom": "19.3.0",
 		"react": "19.3.1",

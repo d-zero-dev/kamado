@@ -977,6 +977,78 @@ mod tests {
 	}
 
 	#[test]
+	fn a_key_written_with_an_escape_is_found_by_the_character_it_spells() {
+		let src = r"export const meta = { \u0061: 2, t\u0069tle: 'X' };";
+		// the value is replaced, the spelling of the key stays and no key is added
+		assert_eq!(
+			set(src, "a", &n(9.0)),
+			r"export const meta = { \u0061: 9, t\u0069tle: 'X' };"
+		);
+		assert_eq!(
+			set(src, "title", &s("Y")),
+			r"export const meta = { \u0061: 2, t\u0069tle: 'Y' };"
+		);
+		assert_eq!(del(src, "a"), r"export const meta = { t\u0069tle: 'X' };");
+	}
+
+	#[test]
+	fn a_key_written_twice_with_and_without_an_escape_is_one_key_written_twice() {
+		let src = r"export const meta = { a: 1, \u0061: 2 };";
+		assert_eq!(duplicate_keys(src, false, true).unwrap(), ["a"]);
+		assert!(matches!(
+			set_key(src, false, true, "a", &n(9.0)).unwrap_err(),
+			EditError::NotEditable(_)
+		));
+		assert!(matches!(
+			delete_key(src, false, true, "a").unwrap_err(),
+			EditError::NotEditable(_)
+		));
+	}
+
+	#[test]
+	fn the_changes_of_one_pass_find_a_key_written_with_an_escape_too() {
+		let src = r"export const meta = { \u0061: 2, t\u0069tle: 'X', c: 1 };";
+		let (nine, y, one) = (n(9.0), s("Y"), n(1.0));
+		assert_eq!(
+			edit_keys(
+				src,
+				false,
+				true,
+				&[
+					KeyOp::Set("a", &nine),
+					KeyOp::Set("title", &y),
+					KeyOp::Set("n", &one)
+				]
+			)
+			.unwrap(),
+			r"export const meta = { \u0061: 9, t\u0069tle: 'Y', c: 1, n: 1 };"
+		);
+		let twice = r"export const meta = { a: 1, \u0061: 2 };";
+		let (at, err) = edit_keys(
+			twice,
+			false,
+			true,
+			&[KeyOp::Set("c", &one), KeyOp::Set("a", &nine)],
+		)
+		.unwrap_err();
+		assert_eq!(at, 1);
+		assert!(matches!(err, EditError::NotEditable(_)));
+	}
+
+	#[test]
+	fn a_meta_spelled_with_an_escape_is_edited_and_gets_no_second_one() {
+		let src = r"export const m\u0065ta = { a: 1 };";
+		assert_eq!(
+			set(src, "a", &n(2.0)),
+			r"export const m\u0065ta = { a: 2 };"
+		);
+		assert_eq!(
+			set(src, "b", &n(2.0)),
+			r"export const m\u0065ta = { a: 1, b: 2 };"
+		);
+	}
+
+	#[test]
 	fn the_proto_key_is_no_key_of_an_object_literal() {
 		assert!(matches!(
 			set_key(

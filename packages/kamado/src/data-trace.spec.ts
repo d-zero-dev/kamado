@@ -8,9 +8,9 @@ describe('recordDataReads', () => {
 	test('records the top-level keys a page reads, once each', () => {
 		const trace = recordDataReads(data);
 
-		void trace.data.posts;
-		void trace.data.posts;
-		void trace.data.site.name;
+		Reflect.get(trace.data, 'posts');
+		Reflect.get(trace.data, 'posts');
+		Reflect.get(trace.data.site, 'name');
 		trace.finish();
 
 		expect(trace.keys()).toEqual(['posts', 'site']);
@@ -19,7 +19,7 @@ describe('recordDataReads', () => {
 	test('records a key that does not exist, so that adding it later rebuilds the page', () => {
 		const trace = recordDataReads(data);
 
-		void (trace.data as Record<string, unknown>).missing;
+		Reflect.get(trace.data, 'missing');
 		trace.finish();
 
 		expect(trace.keys()).toEqual(['missing']);
@@ -65,7 +65,7 @@ describe('recordDataReads', () => {
 	test('a failed render depends on every key', () => {
 		const trace = recordDataReads(data);
 
-		void trace.data.posts;
+		Reflect.get(trace.data, 'posts');
 		trace.fail();
 
 		expect(trace.keys()).toBeNull();
@@ -74,9 +74,9 @@ describe('recordDataReads', () => {
 	test('a name that is not a key now is a dependency too, for a file of that name later', () => {
 		const trace = recordDataReads(data);
 
-		void (trace.data as Record<string, unknown>).toJSON;
-		void trace.data.constructor;
-		void trace.data.posts;
+		Reflect.get(trace.data, 'toJSON');
+		Reflect.get(trace.data, 'constructor');
+		Reflect.get(trace.data, 'posts');
 		trace.finish();
 
 		expect(trace.keys()).toEqual(['toJSON', 'constructor', 'posts']);
