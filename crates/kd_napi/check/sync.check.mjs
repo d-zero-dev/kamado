@@ -130,6 +130,19 @@ const HOSTILE_VALUES = [
 	' ',
 	'x'.repeat(3000),
 	Number.MAX_SAFE_INTEGER,
+	// characters that are not seen (a right-to-left override, a zero width space, an isolate, the
+	// soft hyphen, a line separator, the bell, NEL, one beyond U+FFFF): written as escapes, read
+	// back as the same value
+	'a\u202Eb',
+	'\u200Bx',
+	'\u2066x\u2069',
+	'soft\u00ADhyphen',
+	'line\u2028sep',
+	'bell\u0007',
+	'nel\u0085',
+	'astral\u{1D173}',
+	'long\u200Btext\nof two lines\n',
+	['x\u202E', { 'k\u2066': 'v\u200B' }],
 ];
 
 /**

@@ -122,6 +122,61 @@ fn code(answer: &Value) -> String {
 }
 
 #[test]
+fn a_value_with_an_unseen_character_is_written_as_an_escape_in_every_origin() {
+	// a right-to-left override, a zero width space and a character beyond U+FFFF, as the JSON of
+	// the request spells them
+	let value = r#""a\u202eb\u200bc\ud834\udd73""#;
+	let hidden = "a\u{202e}b\u{200b}c\u{1d173}";
+	let site = Site::new("unseen");
+	site.write("src/a.html", "---\ntitle: A\n---\n<p>a</p>");
+	site.write("src/a.json", "{ \"layout\": \"side\" }\n");
+	site.write(
+		"src/c.tsx",
+		"export const meta = { title: 'C' };\nexport default () => null;\n",
+	);
+	site.write(
+		"pages.overrides.json",
+		"{\"version\":1,\"pages\":[{\"url\":\"/a.html\",\"meta\":{\"nav\":true}}]}\n",
+	);
+	let mut ui = site.open(r#", "pages": { "overrides": "pages.overrides.json" }"#);
+	for (url, key, file) in [
+		("/a.html", "title", "src/a.html"),
+		("/a.html", "layout", "src/a.json"),
+		("/a.html", "nav", "pages.overrides.json"),
+		("/c.html", "title", "src/c.tsx"),
+	] {
+		let rows = all(&mut ui);
+		let ex = expect(&rows, &page(&rows, url));
+		let answer = edit(&mut ui, url, &ex, &set(key, value));
+		assert!(ok(&answer), "{key}: {answer:?}");
+		let written = site.read(file);
+		assert!(
+			!written.contains(['\u{202e}', '\u{200b}', '\u{1d173}']),
+			"{file}: {written:?}"
+		);
+		assert!(written.contains("\\u202eb\\u200bc"), "{file}: {written:?}");
+		let rows = all(&mut ui);
+		assert_eq!(
+			cell(&page(&rows, url), key).get("value"),
+			Some(&s(hidden)),
+			"{key}"
+		);
+	}
+	assert!(
+		site.read("src/a.html")
+			.contains("title: \"a\\u202eb\\u200bc\\U0001d173\"\n")
+	);
+	assert!(
+		site.read("src/a.json")
+			.contains("\"layout\": \"a\\u202eb\\u200bc\\ud834\\udd73\"")
+	);
+	assert!(
+		site.read("src/c.tsx")
+			.contains("title: 'a\\u202eb\\u200bc\\ud834\\udd73'")
+	);
+}
+
+#[test]
 fn rows_say_where_each_value_comes_from_and_whether_it_can_be_edited() {
 	let site = Site::new("origins");
 	site.write(
@@ -1523,6 +1578,52 @@ fn a_page_whose_key_is_in_its_sidecar_changes_the_sidecar() {
 	assert!(ok(&answer), "{answer:?}");
 	assert_eq!(site.read("src/1.json"), r#"{ "path": "/en/press.html" }"#);
 	assert_eq!(site.read("src/1.html"), "---\ntitle: T\n---\n");
+}
+
+#[test]
+fn an_import_that_cannot_be_read_exactly_is_left_as_it_is_when_the_page_moves() {
+	// a surrogate with no partner is no character a path can have: what is read from it is not
+	// the path that a JavaScript engine reads, so it is not rewritten from what is read
+	let site = Site::new("move_imports_lone_surrogate");
+	site.write(
+		"src/p/page.tsx",
+		"import { x } from './a\\ud83d';\nimport { y } from './b';\nexport const meta = { title: 'T' };\nexport default () => <x />;\n",
+	);
+	let mut ui = site.open("");
+	let rows = all(&mut ui);
+	let ex = expect(&rows, &page(&rows, "/p/page.html"));
+	let answer = edit(&mut ui, "/p/page.html", &ex, &move_to("/a/page.html"));
+	assert!(ok(&answer), "{answer:?}");
+	assert_eq!(
+		site.read("src/a/page.tsx"),
+		"import { x } from './a\\ud83d';\nimport { y } from '../p/b';\nexport const meta = { title: 'T' };\nexport default () => <x />;\n"
+	);
+}
+
+#[test]
+fn an_import_that_goes_to_a_file_with_an_unseen_character_in_its_name_is_written_as_an_escape() {
+	// The file is read as it is (a name that is read is not checked), and what is written is the
+	// path to it: the character is not written as it is, and the path is the same one.
+	let site = Site::new("move_imports_unseen");
+	site.write(
+		"src/p/page.tsx",
+		"import { x } from './a\u{202e}b';\nimport { y } from \"./c\u{200b}d\";\nexport const meta = { title: 'T' };\nexport default () => <x />;\n",
+	);
+	let mut ui = site.open("");
+	let rows = all(&mut ui);
+	let ex = expect(&rows, &page(&rows, "/p/page.html"));
+	let answer = edit(&mut ui, "/p/page.html", &ex, &move_to("/a/page.html"));
+	assert!(ok(&answer), "{answer:?}");
+	let moved = site.read("src/a/page.tsx");
+	assert_eq!(
+		moved,
+		"import { x } from '../p/a\\u202eb';\nimport { y } from \"../p/c\\u200bd\";\nexport const meta = { title: 'T' };\nexport default () => <x />;\n"
+	);
+	assert!(!moved.contains(['\u{202e}', '\u{200b}']), "{moved:?}");
+	assert_eq!(
+		kd_js::strings::decode("'../p/a\\u202eb'"),
+		"../p/a\u{202e}b"
+	);
 }
 
 #[test]

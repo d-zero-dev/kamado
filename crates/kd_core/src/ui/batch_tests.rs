@@ -474,6 +474,104 @@ fn keys_are_written_to_a_page_as_the_batch_leaves_it() {
 }
 
 #[test]
+fn values_with_an_unseen_character_are_written_as_escapes_by_a_batch_too() {
+	// The batch writes through the functions that change many keys of a file in one pass, and
+	// through the one that appends entries to `pages.overrides`: neither writes the character.
+	let hidden = "a\u{202e}b\u{200b}c\u{1d173}";
+	let site = Site::new("unseen");
+	site.write("src/a/index.html", &html("A", "a"));
+	site.write("src/a/index.json", "{ \"layout\": \"x\" }\n");
+	site.write(
+		"src/c.tsx",
+		"export const meta = { title: 'C' };\nexport default () => null;\n",
+	);
+	site.write(
+		"pages.overrides.json",
+		r#"{"version":1,"pages":[{"url":"/a/","meta":{"nav":true}}]}"#,
+	);
+	let mut ui = site.open(OVERRIDES);
+	let r = rows(&mut ui);
+	let ex = overrides_only(&r);
+	let answer = batch(
+		&mut ui,
+		&[
+			("/a/", expect(&r, "/a/"), set("title", hidden)),
+			("/a/", expect(&r, "/a/"), set("lead", hidden)),
+			("/a/", expect(&r, "/a/"), set("layout", hidden)),
+			("/a/", expect(&r, "/a/"), set("nav", hidden)),
+			("/c.html", expect(&r, "/c.html"), set("title", hidden)),
+			("/c.html", expect(&r, "/c.html"), set("lead", hidden)),
+			(
+				"/n/",
+				ex.clone(),
+				r#"{"op":"create","path":null}"#.to_string(),
+			),
+			("/n/", ex.clone(), set("title", hidden)),
+		],
+	);
+	assert!(ok(&answer), "{answer:?}");
+	let yaml = "\"a\\u202eb\\u200bc\\U0001d173\"";
+	let json = "\"a\\u202eb\\u200bc\\ud834\\udd73\"";
+	let html = site.read("src/a/index.html");
+	assert!(html.contains(&format!("title: {yaml}\n")), "{html}");
+	assert!(html.contains(&format!("lead: {yaml}\n")), "{html}");
+	assert!(
+		site.read("src/a/index.json")
+			.contains(&format!("\"layout\": {json}"))
+	);
+	let tsx = site.read("src/c.tsx");
+	assert!(
+		tsx.contains(&format!("title: '{}'", &json[1..json.len() - 1])),
+		"{tsx}"
+	);
+	assert!(
+		tsx.contains(&format!("lead: '{}'", &json[1..json.len() - 1])),
+		"{tsx}"
+	);
+	let overrides = site.read("pages.overrides.json");
+	assert!(
+		overrides.contains(&format!("\"nav\":{json}"))
+			|| overrides.contains(&format!("\"nav\": {json}")),
+		"{overrides}"
+	);
+	assert!(
+		overrides.contains(&format!("\"title\":{json}"))
+			|| overrides.contains(&format!("\"title\": {json}")),
+		"{overrides}"
+	);
+	for (file, text) in [
+		("a/index.html", &html),
+		("c.tsx", &tsx),
+		("overrides", &overrides),
+	] {
+		assert!(
+			!text.contains(['\u{202e}', '\u{200b}', '\u{1d173}']),
+			"{file}: {text:?}"
+		);
+	}
+	let again = rows(&mut ui);
+	for (url, key) in [
+		("/a/", "title"),
+		("/a/", "lead"),
+		("/a/", "layout"),
+		("/a/", "nav"),
+		("/n/", "title"),
+		("/c.html", "lead"),
+	] {
+		let value = page(&again, url)
+			.get("meta")
+			.and_then(|m| m.get(key))
+			.and_then(|c| c.get("value"))
+			.cloned();
+		assert_eq!(
+			value,
+			Some(Value::String(hidden.to_string())),
+			"{url} {key}"
+		);
+	}
+}
+
+#[test]
 fn edits_that_exclude_each_other_are_all_told() {
 	let (site, mut ui) = three("overlap");
 	let r = rows(&mut ui);

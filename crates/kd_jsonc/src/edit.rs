@@ -25,7 +25,7 @@
 
 use std::fmt;
 
-use crate::{Error, Parser, Value, parse};
+use crate::{Error, Escape, Parser, Value, parse};
 
 /// One step of the path to a container: an object key or an array index.
 ///
@@ -451,7 +451,7 @@ fn insert_entries(text: &str, lay: &Layout, items: &[(String, String)]) -> Strin
 
 fn key_head(text: &str, lay: &Layout, key: &str) -> String {
 	let style = style_of(text, lay);
-	let mut head = Value::String(key.to_string()).to_json();
+	let mut head = Value::String(key.to_string()).to_json_escaped(Escape::Json);
 	head.push_str(&style.key_sep);
 	head
 }
@@ -496,8 +496,11 @@ fn set_member_in(
 	if !lay.object {
 		return Err(EditError::NotAContainer(path_text(path)));
 	}
-	let rendered = value.to_json();
+	let rendered = value.to_json_escaped(Escape::Json);
 	if let Some(e) = lay.entries.iter().find(|e| e.key.as_deref() == Some(key)) {
+		if is_the_value(&text[e.value_start..e.value_end], &rendered, value) {
+			return Ok(text.to_string());
+		}
 		return Ok(format!(
 			"{}{}{}",
 			&text[..e.value_start],
@@ -507,6 +510,19 @@ fn set_member_in(
 	}
 	let head = key_head(text, &lay, key);
 	Ok(insert_entry(text, &lay, &head, &rendered))
+}
+
+/// Whether the member whose value is written `existing` already has `value`: a set of it changes
+/// no byte (RFC section 14.2). It does when what is written is what would be written, and when
+/// the text has a character that is not seen written as it is (a file that was written before the
+/// characters were escaped, or by hand), where this crate writes an escape, and reads as `value`.
+/// The text is read only in that case, which is rare, so a set costs no more than it did.
+fn is_the_value(existing: &str, rendered: &str, value: &Value) -> bool {
+	existing == rendered
+		|| (existing
+			.chars()
+			.any(|c| crate::is_unseen(c) && !c.is_ascii_whitespace())
+			&& parse(existing).is_ok_and(|v| v == *value))
 }
 
 // How many times the changes were made in one pass, for the tests: a test that compares the text
@@ -633,9 +649,11 @@ fn edit_members_in(
 		let MemberOp::Set(key, value) = op else {
 			return one_by_one();
 		};
-		let rendered = value.to_json();
+		let rendered = value.to_json_escaped(Escape::Json);
 		if let Some(e) = by_key.get(key) {
-			replaced.push((e.value_start, e.value_end, rendered));
+			if !is_the_value(&text[e.value_start..e.value_end], &rendered, value) {
+				replaced.push((e.value_start, e.value_end, rendered));
+			}
 		} else {
 			added.push((key_head(text, &lay, key), rendered));
 		}
@@ -734,7 +752,12 @@ fn push_element_in(
 	if lay.object {
 		return Err(EditError::NotAContainer(path_text(path)));
 	}
-	Ok(insert_entry(text, &lay, "", &value.to_json()))
+	Ok(insert_entry(
+		text,
+		&lay,
+		"",
+		&value.to_json_escaped(Escape::Json),
+	))
 }
 
 /// Removes the item `index` of the array at `path`, with its comma and the lines it sat on
@@ -1286,7 +1309,7 @@ impl Appender {
 			*self = Appender::new(text, &segs)?;
 			return Ok(());
 		};
-		let json = value.to_json();
+		let json = value.to_json_escaped(Escape::Json);
 		if tail.style.multiline {
 			if !tail.style.trailing_comma {
 				text.insert(tail.value_end, ',');
@@ -1473,6 +1496,100 @@ mod tests {
 		assert_eq!(
 			set_member(text, &[], "layout", &n(1.0)).unwrap(),
 			"// head\n{\n\t\"title\": \"A\", // a\n\t/* x */ \"layout\": 1,\n}\n"
+		);
+	}
+
+	#[test]
+	fn an_unseen_character_is_written_as_an_escape_and_reads_back() {
+		let hidden = "a\u{202e}b\u{200b}c\u{85}d\u{1d173}";
+		let text = "{\n\t\"a\": 1\n}\n";
+		let value = Value::String(hidden.to_string());
+		let set = set_member(text, &[], "a", &value).unwrap();
+		assert_eq!(
+			set,
+			"{\n\t\"a\": \"a\\u202eb\\u200bc\\u0085d\\ud834\\udd73\"\n}\n"
+		);
+		assert_eq!(parse(&set).unwrap().get("a"), Some(&value));
+		// a new member: the key and the value, and an array and an object in it
+		let added = Value::Array(vec![Value::Object(vec![(
+			"k\u{2066}".to_owned(),
+			Value::String(hidden.to_string()),
+		)])]);
+		let set = set_member(text, &[], "b\u{202e}", &added).unwrap();
+		assert!(set.contains("\"b\\u202e\": [{\"k\\u2066\":"), "{set}");
+		assert!(
+			!set.contains('\u{202e}') && !set.contains('\u{2066}'),
+			"{set}"
+		);
+		assert_eq!(parse(&set).unwrap().get("b\u{202e}"), Some(&added));
+		// a pushed element
+		let pushed = trusted("{\"pages\": []}")
+			.push_element(&[Seg::Key("pages")], &value)
+			.unwrap();
+		assert!(!pushed.contains('\u{202e}'), "{pushed}");
+		assert_eq!(
+			parse(&pushed).unwrap().get("pages"),
+			Some(&Value::Array(vec![value]))
+		);
+	}
+
+	#[test]
+	fn members_set_together_and_items_appended_are_written_without_the_unseen_characters() {
+		let hidden = Value::String("a\u{202e}b\u{1d173}".to_string());
+		let escaped = r#""a\u202eb\ud834\udd73""#;
+		let nested = Value::Object(vec![("k\u{2066}".to_owned(), hidden.clone())]);
+		let text = "{\n\t\"a\": 1,\n\t\"b\": 2\n}\n";
+		// an existing member, a new one, and a new one with such a key, in one pass
+		let ops = [
+			MemberOp::Set("a", &hidden),
+			MemberOp::Set("c", &nested),
+			MemberOp::Set("d\u{202e}", &hidden),
+		];
+		ONE_PASS.with(|c| c.set(0));
+		let out = edit_members(text, &[], &ops).unwrap();
+		assert_eq!(ONE_PASS.with(std::cell::Cell::get), 1, "{out}");
+		assert_eq!(
+			out,
+			format!(
+				"{{\n\t\"a\": {escaped},\n\t\"b\": 2,\n\t\"c\": {{\"k\\u2066\":{escaped}}},\n\t\"d\\u202e\": {escaped}\n}}\n"
+			)
+		);
+		let parsed = parse(&out).unwrap();
+		assert_eq!(parsed.get("a"), Some(&hidden));
+		assert_eq!(parsed.get("c"), Some(&nested));
+		assert_eq!(parsed.get("d\u{202e}"), Some(&hidden));
+		// items appended to an array
+		let mut array = String::from("{\n\t\"pages\": [\n\t\t{ \"url\": \"/a/\" }\n\t]\n}\n");
+		let mut appender = Appender::new(&array, &[Seg::Key("pages")]).unwrap();
+		appender.push(&mut array, &nested).unwrap();
+		appender.push(&mut array, &hidden).unwrap();
+		assert!(
+			!array.contains(['\u{202e}', '\u{2066}', '\u{1d173}']),
+			"{array}"
+		);
+		assert!(
+			array.contains(&format!("{{\"k\\u2066\":{escaped}}},\n\t\t{escaped}")),
+			"{array}"
+		);
+		assert_eq!(
+			parse(&array)
+				.unwrap()
+				.get("pages")
+				.and_then(Value::as_array)
+				.map(<[Value]>::len),
+			Some(3)
+		);
+	}
+
+	#[test]
+	fn setting_the_value_a_member_has_changes_no_byte_even_if_it_was_written_with_an_unseen_character()
+	 {
+		let text = "{\n\t\"a\": \"x\u{202e}y\"\n}\n";
+		let value = Value::String("x\u{202e}y".to_string());
+		assert_eq!(set_member(text, &[], "a", &value).unwrap(), text);
+		assert_eq!(
+			edit_members(text, &[], &[MemberOp::Set("a", &value)]).unwrap(),
+			text
 		);
 	}
 
