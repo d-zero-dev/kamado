@@ -58,7 +58,7 @@
 		"@markuplint/pretenders": "5.10.0",
 		"@markuplint/react-spec": "5.10.0",
 		"@types/html-minifier-terser": "7.0.2",
-		"@types/react": "19.3.3",
+		"@types/react": "19.3.4",
 		"@types/react-dom": "19.3.0",
 		"acorn": "8.19.2",
 		"character-entities": "2.0.2",
