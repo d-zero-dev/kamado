@@ -15,6 +15,12 @@
  * `write` uses, and a second run would read a second time what the person confirmed.
  * Every page as rows, for a script without `select`, is made by the parent and sent with `write`:
  * the rows are made in one place (`allPages` of `compare.ts`), the one the confirmation compared.
+ *
+ * A process that closes its end of the channel is stopped when the parent sees it close, if it
+ * has not ended: nothing it does after that can reach the parent (a `written` that was not sent
+ * before never comes), so waiting for it would be waiting for ever. A process that ends closes the
+ * channel too, and has ended by then, so the stop leaves its exit code as it is. Nothing is timed:
+ * this is not a limit on how long a script runs.
  */
 import { fork, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -92,6 +98,10 @@ export interface RunRequest {
 	 */
 	readonly childFile?: string;
 }
+
+/** What a failure says of a process whose channel closed, which was stopped if it still ran. */
+const CHANNEL_CLOSED =
+	'the channel to kamado was closed, and the process was stopped if it was still running';
 
 /** A run that is going on. */
 export interface Run {
@@ -193,6 +203,8 @@ export function runScript(request: RunRequest): Run {
 	let child: ChildProcess | undefined;
 	let exited = false;
 	let disconnected = false;
+	/** Whether the process was sent the stop when its channel closed (it may have ended by then). */
+	let stoppedAtClose = false;
 	/** Why the process of an export is gone before it was asked to write. */
 	let gone: { message: string; stack: string | null } | undefined;
 	let settleWrite: ((outcome: WriteOutcome) => void) | undefined;
@@ -274,7 +286,7 @@ export function runScript(request: RunRequest): Run {
 		},
 		write: (changes, rows) =>
 			new Promise<WriteOutcome>((resolve) => {
-				if (stage === 'idle' && gone === undefined) {
+				if (stage === 'idle' && gone === undefined && !disconnected) {
 					stage = 'writing';
 					settleWrite = resolve;
 					child?.send({ type: 'write', changes, rows }, (error) => {
@@ -286,13 +298,14 @@ export function runScript(request: RunRequest): Run {
 							});
 						}
 					});
-				} else if (stage === 'idle' && gone !== undefined) {
+				} else if (stage === 'idle' && (gone !== undefined || disconnected)) {
+					// The channel is closed, and nothing was sent: nothing was written either.
 					stage = 'over';
 					child?.kill('SIGKILL');
 					resolve({
 						kind: 'gone',
-						message: `the script ended before it was asked to write: ${gone.message}`,
-						stack: gone.stack,
+						message: `the script ended before it was asked to write: ${gone?.message ?? CHANNEL_CLOSED}`,
+						stack: gone?.stack ?? null,
 					});
 				} else if (stage === 'over') {
 					resolve({ kind: 'cancelled' });
@@ -333,7 +346,12 @@ export function runScript(request: RunRequest): Run {
 		}
 		const code = child?.exitCode ?? null;
 		const signal = child?.signalCode ?? null;
-		const how = signal === null ? `exit code ${code ?? 'unknown'}` : `signal ${signal}`;
+		const how =
+			signal === null
+				? `exit code ${code ?? 'unknown'}`
+				: stoppedAtClose && signal === 'SIGKILL'
+					? `signal SIGKILL; ${CHANNEL_CLOSED}`
+					: `signal ${signal}`;
 		fail(
 			stage === 'script'
 				? `the script ended before it returned (${how})`
@@ -352,6 +370,12 @@ export function runScript(request: RunRequest): Run {
 	});
 	child.on('disconnect', () => {
 		disconnected = true;
+		if (!exited && stage !== 'over') {
+			// A process that ended has closed the channel too, and has ended: this does not change
+			// its exit code, which the `exit` that follows tells.
+			stoppedAtClose = true;
+			child?.kill('SIGKILL');
+		}
 		checkGone();
 	});
 	child.on('message', (message: unknown) => {
