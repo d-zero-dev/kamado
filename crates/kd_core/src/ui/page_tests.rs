@@ -1644,6 +1644,21 @@ const REFUSED: [(u32, u32); 19] = [
 ];
 
 #[test]
+fn the_characters_a_value_is_escaped_for_are_the_ones_a_name_must_not_have_but_the_backslash() {
+	// the table above (the controls are in it), less the backslash, against `kd_jsonc::is_unseen`,
+	// which the writers of values use, for every character
+	let in_a_range = |u: u32| REFUSED.iter().any(|(a, b)| (*a..=*b).contains(&u));
+	for u in 0..=0x10_ffff_u32 {
+		let Some(c) = char::from_u32(u) else {
+			continue;
+		};
+		assert_eq!(kd_jsonc::is_unseen(c), u != 0x5c && in_a_range(u), "{u:x}");
+		assert_eq!(unfit_char(c), c == '\\' || kd_jsonc::is_unseen(c), "{u:x}");
+	}
+	assert!(!kd_jsonc::is_unseen('\\') && unfit_char('\\'));
+}
+
+#[test]
 fn the_characters_a_name_must_not_have_are_the_ones_of_the_rfc() {
 	let in_a_range = |u: u32| REFUSED.iter().any(|(a, b)| (*a..=*b).contains(&u));
 	for (first, last) in REFUSED {
@@ -1951,10 +1966,10 @@ fn the_url_of_a_virtual_page_is_written_as_it_is_in_the_key_that_makes_urls() {
 	let ex = expect_of(&mut ui, url);
 	let answer = change(&mut ui, url, &ex, &materialize(Some("clean.html")));
 	assert!(ok(&answer), "{answer:?}");
-	// (how the front matter writes the value is the business of its writer, not of this rule)
+	// the value is the URL it is, written as the escape of the character that is not seen
 	let text = site.read("src/clean.html");
-	assert!(text.starts_with("---\nslug: "), "{text:?}");
-	assert!(text.contains(url), "{text:?}");
+	assert_eq!(text, "---\nslug: \"/b\\u202ec.html\"\n---\n");
+	assert!(!text.contains('\u{202e}'), "{text:?}");
 	assert!(!site.exists("src/b\u{202e}c.html"));
 }
 
