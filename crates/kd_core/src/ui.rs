@@ -514,38 +514,18 @@ fn in_the_way(path: &str) -> bool {
 
 /// Whether a person may not write `c` in the name of a page file or in the URL of a page
 /// (RFC §14.2, "名前の文字"): a control character (C0, DEL, C1: a NUL, a line break and a tab
-/// too), a separator of lines and paragraphs, a backslash, and a character that is not seen. The
-/// last are the Unicode Default_Ignorable_Code_Point characters (the soft hyphen, the zero width
-/// and joining marks that are no letters' business, the bidirectional controls, the deprecated
-/// format controls U+206A to U+206F, the Hangul and Khmer fillers, the interlinear annotation
-/// marks, the musical formatting ones), less the ones that letters, combining marks and emoji
-/// need: U+200C, U+200D, U+034F, the variation selectors and the tag characters. They would make
-/// a name that looks like another, or one that is shown as another.
+/// too), a separator of lines and paragraphs, a backslash, and a character that is not seen. All
+/// but the backslash are the characters `kd_jsonc::is_unseen` lists, the one list that the writers
+/// of values use as well, to write such a character as an escape (see there for what is in it,
+/// and for what is not: the joiners that letters and emoji need). They would make a name that
+/// looks like another, or one that is shown as another.
 ///
 /// What looks like a space and is shown (the no-break space, the spaces of U+2000 to U+200A,
 /// U+202F, U+205F, the ideographic space U+3000, the braille blank U+2800) is a name like any
 /// other: Japanese names use U+3000, and refusing the others would not make a name safer.
-/// The list is of what Unicode 16 gives; a character that a later version adds is a name until it
-/// is added here.
+/// A character that a later version of Unicode adds is a name until it is added to `is_unseen`.
 fn unfit_char(c: char) -> bool {
-	c.is_control()
-		|| c == '\\'
-		|| matches!(
-			c,
-			'\u{ad}'
-				| '\u{61c}'
-				| '\u{115f}' | '\u{1160}'
-				| '\u{17b4}' | '\u{17b5}'
-				| '\u{180e}' | '\u{200b}'
-				| '\u{200e}' | '\u{200f}'
-				| '\u{2028}' | '\u{2029}'
-				| '\u{202a}'..='\u{202e}'
-				| '\u{2060}'..='\u{206f}'
-				| '\u{3164}' | '\u{feff}'
-				| '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
-				| '\u{1bca0}'..='\u{1bca3}'
-				| '\u{1d173}'..='\u{1d17a}'
-		)
+	c == '\\' || kd_jsonc::is_unseen(c)
 }
 
 /// Refuses a name (`what` says what it is: "the URL", "the path") that has a character a person
@@ -1483,6 +1463,11 @@ fn rewrite_relative_imports(from_path: &str, to_path: &str, text: &str) -> F<Opt
 		if !relative {
 			continue;
 		}
+		// An escape that has no value a path can have (a surrogate with no partner): what is read
+		// is not the path that a JavaScript engine reads, so the import is not rewritten from it.
+		if kd_js::strings::decode_checked(&text[start..end]).is_none() {
+			continue;
+		}
 		// A query or a fragment is not part of the path.
 		let (path_part, suffix) =
 			specifier.split_at(specifier.find(['?', '#']).unwrap_or(specifier.len()));
@@ -1508,7 +1493,7 @@ fn rewrite_relative_imports(from_path: &str, to_path: &str, text: &str) -> F<Opt
 			// not a string literal (a template literal): nothing to be sure of, nothing changed
 			continue;
 		};
-		edits.push((start, end, kd_js::strings::quote_with(&moved, quote)));
+		edits.push((start, end, kd_js::strings::quote_visible(&moved, quote)));
 	}
 	if edits.is_empty() {
 		return Ok(None);
