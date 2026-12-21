@@ -115,13 +115,27 @@ impl Value {
 		out
 	}
 
-	fn write_json(&self, out: &mut String) {
+	/// Appends the compact JSON of this value to `out`, as [`Value::to_json`] would return it,
+	/// without a string of its own: a caller that writes a large document one piece at a time
+	/// (a list of a hundred thousand entries, each with a `meta` of values) appends each piece
+	/// to the one buffer and never builds a tree of the whole.
+	///
+	/// # Example
+	///
+	/// ```
+	/// let v = kd_jsonc::parse(r#"{ "a": [1, 2.5] }"#).unwrap();
+	/// let mut out = String::from(r#"{"meta":"#);
+	/// v.write_json(&mut out);
+	/// out.push('}');
+	/// assert_eq!(out, r#"{"meta":{"a":[1,2.5]}}"#);
+	/// ```
+	pub fn write_json(&self, out: &mut String) {
 		match self {
 			Value::Null => out.push_str("null"),
 			Value::Bool(true) => out.push_str("true"),
 			Value::Bool(false) => out.push_str("false"),
 			Value::Number(n) => write_number(*n, out),
-			Value::String(s) => write_string(s, out),
+			Value::String(s) => write_json_string(s, out),
 			Value::Array(items) => {
 				out.push('[');
 				for (i, item) in items.iter().enumerate() {
@@ -138,7 +152,7 @@ impl Value {
 					if i > 0 {
 						out.push(',');
 					}
-					write_string(k, out);
+					write_json_string(k, out);
 					out.push(':');
 					v.write_json(out);
 				}
@@ -165,7 +179,18 @@ fn write_number(n: f64, out: &mut String) {
 	}
 }
 
-fn write_string(s: &str, out: &mut String) {
+/// Appends `s` to `out` as a JSON string: in double quotes, with `"` and `\` escaped and the
+/// control characters written as `\n`, `\t`, ... or `\u00xx`; every other character, non-ASCII
+/// included, as it is. It is how [`Value::write_json`] writes a string and a key.
+///
+/// # Example
+///
+/// ```
+/// let mut out = String::new();
+/// kd_jsonc::write_json_string("a \"b\"\n", &mut out);
+/// assert_eq!(out, r#""a \"b\"\n""#);
+/// ```
+pub fn write_json_string(s: &str, out: &mut String) {
 	out.push('"');
 	for c in s.chars() {
 		match c {
