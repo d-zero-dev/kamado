@@ -2607,34 +2607,59 @@ impl Ui {
 	/// most 5,000) do not carry. The hashes are those the rows carry, so that a page edit asked
 	/// after this is told the same thing as one asked after `pages`.
 	pub fn sync_pages(&mut self) -> String {
-		let n = self.plan.pages.len();
-		let mut pages = Vec::with_capacity(n);
-		for page in &self.plan.pages {
-			let Value::Object(mut fields) = crate::page_map::entry_json(page) else {
-				continue;
-			};
+		// The text is written into one string, page by page: a sync needs every page of a site
+		// of a hundred thousand, and a tree of values would copy every `meta` and hold the pages
+		// twice. The members of an entry are written by `page_map::write_entry_open`, which
+		// knows them; the hashes and the keys of the entry follow it here.
+		//
+		// The size is what an entry of a small site takes with its two hashes (about 480 bytes),
+		// and a head of a few hundred; a larger `meta` grows the string once more, not for each page.
+		let mut out = String::with_capacity(512 + self.plan.pages.len() * 480);
+		out.push_str(r#"{"version":"#);
+		Value::Number(self.version as f64).write_json(&mut out);
+		out.push_str(r#","overridesHash":"#);
+		self.overrides_hash_json().write_json(&mut out);
+		out.push_str(r#","inputDir":"#);
+		kd_jsonc::write_json_string(&self.loaded.config.dir.input, &mut out);
+		out.push_str(r#","overridesFile":"#);
+		match &self.loaded.config.pages.overrides {
+			Some(file) => kd_jsonc::write_json_string(file, &mut out),
+			None => out.push_str("null"),
+		}
+		out.push_str(r#","outputPathField":"#);
+		match self.output_path_field() {
+			Some(field) => kd_jsonc::write_json_string(field, &mut out),
+			None => out.push_str("null"),
+		}
+		out.push_str(r#","pages":["#);
+		let write_hash = |hash: Option<&str>, out: &mut String| match hash {
+			Some(hash) => kd_jsonc::write_json_string(hash, out),
+			None => out.push_str("null"),
+		};
+		for (i, page) in self.plan.pages.iter().enumerate() {
+			if i > 0 {
+				out.push(',');
+			}
+			crate::page_map::write_entry_open(page, &mut out);
 			let hash_of = |path: &str| {
 				page.deps
 					.get(path)
 					.map(|d| d.hash.as_str())
 					.filter(|h| *h != kd_build::MISSING_FILE_HASH)
-					.map_or(Value::Null, |h| Value::String(h.to_owned()))
 			};
 			let (input, sidecar) = if page.is_virtual {
-				(Value::Null, Value::Null)
+				(None, None)
 			} else {
 				(
 					hash_of(&page.file.input_path),
 					hash_of(&crate::sidecar_path(&page.file.input_path)),
 				)
 			};
-			fields.push((
-				"hashes".to_owned(),
-				Value::Object(vec![
-					("input".to_owned(), input),
-					("sidecar".to_owned(), sidecar),
-				]),
-			));
+			out.push_str(r#","hashes":{"input":"#);
+			write_hash(input, &mut out);
+			out.push_str(r#","sidecar":"#);
+			write_hash(sidecar, &mut out);
+			out.push('}');
 			// A page with a file that has an entry in `pages.overrides`: the keys of the entry,
 			// for the warning about the files a sync writes (a page with none has no member,
 			// so a site with a hundred thousand pages does not carry one for each).
@@ -2644,70 +2669,48 @@ impl Ui {
 					.as_ref()
 					.and_then(|o| o.parsed.by_url.get(&page.file.url))
 			{
-				fields.push((
-					"overridesKeys".to_owned(),
-					Value::Array(
-						entry
-							.meta
-							.iter()
-							.map(|(k, _)| Value::String(k.clone()))
-							.collect(),
-					),
-				));
+				out.push_str(r#","overridesKeys":["#);
+				for (j, (key, _)) in entry.meta.iter().enumerate() {
+					if j > 0 {
+						out.push(',');
+					}
+					kd_jsonc::write_json_string(key, &mut out);
+				}
+				out.push(']');
 			}
-			pages.push(Value::Object(fields));
+			out.push('}');
 		}
+		out.push_str(r#"],"warnings":["#);
+		for (i, warning) in self.plan.warnings.iter().enumerate() {
+			if i > 0 {
+				out.push(',');
+			}
+			kd_jsonc::write_json_string(warning, &mut out);
+		}
+		out.push(']');
 		// The keys that `ui.keys.<key>.newKeyOrigin` sends to `pages.overrides`: where a sync
 		// tells which files it writes (the member is left out when there are none).
-		let new_in_overrides: Vec<Value> = self
+		let new_in_overrides: Vec<&String> = self
 			.loaded
 			.config
 			.ui
 			.new_key_origins
 			.iter()
 			.filter(|(_, origin)| *origin == kd_config::NewKeyOrigin::Overrides)
-			.map(|(key, _)| Value::String(key.clone()))
+			.map(|(key, _)| key)
 			.collect();
-		let mut snapshot = vec![
-			("version".to_owned(), Value::Number(self.version as f64)),
-			("overridesHash".to_owned(), self.overrides_hash_json()),
-			(
-				"inputDir".to_owned(),
-				Value::String(self.loaded.config.dir.input.clone()),
-			),
-			(
-				"overridesFile".to_owned(),
-				self.loaded
-					.config
-					.pages
-					.overrides
-					.clone()
-					.map_or(Value::Null, Value::String),
-			),
-			(
-				"outputPathField".to_owned(),
-				self.output_path_field()
-					.map_or(Value::Null, |f| Value::String(f.to_owned())),
-			),
-			("pages".to_owned(), Value::Array(pages)),
-			(
-				"warnings".to_owned(),
-				Value::Array(
-					self.plan
-						.warnings
-						.iter()
-						.map(|w| Value::String(w.clone()))
-						.collect(),
-				),
-			),
-		];
 		if !new_in_overrides.is_empty() {
-			snapshot.push((
-				"newKeysInOverrides".to_owned(),
-				Value::Array(new_in_overrides),
-			));
+			out.push_str(r#","newKeysInOverrides":["#);
+			for (i, key) in new_in_overrides.iter().enumerate() {
+				if i > 0 {
+					out.push(',');
+				}
+				kd_jsonc::write_json_string(key, &mut out);
+			}
+			out.push(']');
 		}
-		Value::Object(snapshot).to_json()
+		out.push('}');
+		out
 	}
 
 	/// The keys that cannot be edited, for the pages at `urls` (`{ "urls": [...] }`), for a sync

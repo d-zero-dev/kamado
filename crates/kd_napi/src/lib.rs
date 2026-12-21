@@ -106,6 +106,7 @@ struct Api {
 		*mut c_void,
 		*mut napi_value,
 	) -> napi_status,
+	create_object: unsafe extern "C" fn(napi_env, *mut napi_value) -> napi_status,
 	set_named_property:
 		unsafe extern "C" fn(napi_env, napi_value, *const c_char, napi_value) -> napi_status,
 	create_string_utf8:
@@ -147,6 +148,7 @@ fn api() -> Option<&'static Api> {
 	API.get_or_init(|| unsafe {
 		Some(Api {
 			create_function: resolve(c"napi_create_function")?,
+			create_object: resolve(c"napi_create_object")?,
 			set_named_property: resolve(c"napi_set_named_property")?,
 			create_string_utf8: resolve(c"napi_create_string_utf8")?,
 			create_double: resolve(c"napi_create_double")?,
@@ -331,23 +333,69 @@ unsafe fn build(env: napi_env, info: napi_callback_info) -> napi_value {
 	}
 }
 
-/// `pages(configPath, optionsJson)` -> the JSON list of the pages of the plan (RFC §14.1).
-/// Nothing is rendered. Throws on any configuration or plan error.
+/// `pages(configPath, optionsJson)` -> `{ summary, map }`: `map` is the JSON list of the pages of
+/// the plan (RFC §14.1) and `summary` is the JSON `{"count":N,"warnings":[...]}`, so that a
+/// caller that only writes the list has no need to read it to tell the count and the warnings.
+/// Both are strings, as the result of every other function of this addon is: `summary` is a
+/// string of JSON and not a count and an array made here, because an array needs calls that
+/// nothing else uses, for a few warnings at most. Nothing is rendered. Throws on any
+/// configuration or plan error.
 unsafe fn pages(env: napi_env, info: napi_callback_info) -> napi_value {
+	let Some(api) = api() else {
+		return std::ptr::null_mut();
+	};
 	// SAFETY: env/info belong to this call.
-	unsafe {
-		string_call::<2>(
-			env,
-			info,
-			c"pages: expected (configPath, optionsJson) strings",
-			|[config, options]| {
-				build_options_from_json(&options)
-					.and_then(|options| {
-						kd_core::load(&config).and_then(|loaded| kd_core::pages(&loaded, &options))
-					})
-					.map_err(Thrown::from)
-			},
-		)
+	let Some([config, options]) = (unsafe { string_args::<2>(api, env, info) }) else {
+		return unsafe {
+			throw(
+				api,
+				env,
+				c"pages: expected (configPath, optionsJson) strings",
+			)
+		};
+	};
+	let outcome = build_options_from_json(&options)
+		.and_then(|options| {
+			kd_core::load(&config).and_then(|loaded| kd_core::page_list(&loaded, &options))
+		})
+		.map_err(Thrown::from);
+	match outcome {
+		// SAFETY: env is live; the strings are copied by Node.
+		Ok(list) => unsafe {
+			let summary = kd_jsonc::Value::Object(vec![
+				(
+					"count".to_owned(),
+					kd_jsonc::Value::Number(list.count as f64),
+				),
+				(
+					"warnings".to_owned(),
+					kd_jsonc::Value::Array(
+						list.warnings
+							.iter()
+							.map(|w| kd_jsonc::Value::String(w.clone()))
+							.collect(),
+					),
+				),
+			])
+			.to_json();
+			let mut out: napi_value = std::ptr::null_mut();
+			if (api.create_object)(env, &mut out) != NAPI_OK {
+				return throw(api, env, c"pages: cannot make the result object");
+			}
+			let summary = string(api, env, &summary);
+			let map = string(api, env, &list.json);
+			if summary.is_null() || map.is_null() {
+				// `string` has thrown.
+				return std::ptr::null_mut();
+			}
+			if (api.set_named_property)(env, out, c"summary".as_ptr(), summary) != NAPI_OK
+				|| (api.set_named_property)(env, out, c"map".as_ptr(), map) != NAPI_OK
+			{
+				return throw(api, env, c"pages: cannot set the result object");
+			}
+			out
+		},
+		Err(error) => unsafe { throw_thrown(api, env, error) },
 	}
 }
 
@@ -802,11 +850,24 @@ unsafe fn throw(api: &Api, env: napi_env, message: &CStr) -> napi_value {
 	std::ptr::null_mut()
 }
 
+/// Makes a JavaScript string of `s`. When the engine cannot (a string longer than it allows, for
+/// the list of a very large site), the call throws and the result is null: a caller returns it
+/// as it is, and the error says what failed instead of a missing value surfacing elsewhere.
 unsafe fn string(api: &Api, env: napi_env, s: &str) -> napi_value {
 	let mut out: napi_value = std::ptr::null_mut();
 	// SAFETY: `s` is valid for `len` bytes; Node copies it.
 	let status = unsafe { (api.create_string_utf8)(env, s.as_ptr().cast(), s.len(), &mut out) };
-	debug_assert_eq!(status, NAPI_OK);
+	if status != NAPI_OK {
+		// SAFETY: env is live.
+		unsafe {
+			throw(
+				api,
+				env,
+				c"cannot make a JavaScript string of the result: it is longer than the engine allows",
+			)
+		};
+		return std::ptr::null_mut();
+	}
 	out
 }
 

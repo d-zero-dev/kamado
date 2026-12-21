@@ -40,6 +40,7 @@ const dist = path.resolve(
 );
 const { build } = await import(pathToFileURL(path.join(dist, 'build.js')).href);
 const { pages } = await import(pathToFileURL(path.join(dist, 'pages.js')).href);
+const { native } = await import(pathToFileURL(path.join(dist, 'native.js')).href);
 
 /**
  * A small site: a TSX page that uses a layout, a TSX page without one, an HTML page, and a
@@ -582,6 +583,73 @@ test('kamado pages writes the map to the standard output or to --out and tells t
 	const help = run('--help');
 	assert.equal(help.status, 0);
 	assert.match(help.stdout, /kamado pages {12}\[--out <file>\]/);
+});
+
+test('the addon answers pages with a list and, apart from it, its count and its warnings', () => {
+	// Two pairs of pages that go to one URL: two warnings, with a quote in one of them.
+	const site = mkdtempSync(path.join(tmpdir(), 'kd-pages-shape-'));
+	mkdirSync(path.join(site, 'src'), { recursive: true });
+	const config = path.join(site, 'kamado.config.jsonc');
+	writeFileSync(
+		config,
+		JSON.stringify({
+			dir: { input: 'src', output: 'out' },
+			build: { cacheDir: '.cache' },
+			pages: { outputPathField: 'path' },
+		}),
+	);
+	for (const [file, url] of [
+		['a1', '/x/a"1".html'],
+		['a2', '/x/a"1".html'],
+		['b1', '/x/b.html'],
+		['b2', '/x/b.html'],
+		['c', '/x/c.html'],
+	]) {
+		writeFileSync(
+			path.join(site, 'src', `${file}.html`),
+			`---\npath: ${JSON.stringify(url)}\n---\n<p>${file}</p>\n`,
+		);
+	}
+	try {
+		const answer = native().pages(config, '{}');
+		assert.deepEqual(Object.keys(answer).toSorted(), ['map', 'summary']);
+		assert.equal(typeof answer.map, 'string');
+		assert.equal(typeof answer.summary, 'string');
+		const map = JSON.parse(answer.map);
+		const summary = JSON.parse(answer.summary);
+		assert.deepEqual(Object.keys(summary).toSorted(), ['count', 'warnings']);
+		assert.equal(summary.count, map.pages.length);
+		assert.equal(summary.count, 3);
+		assert.equal(summary.warnings.length, 2);
+		assert.deepEqual(summary.warnings, map.warnings);
+		assert.ok(summary.warnings.some((w) => w.includes('a"1".html')));
+		// The same list is what `pages()` reads from the text.
+		assert.equal(answer.map.includes('\n'), false);
+	} finally {
+		rmSync(site, { recursive: true, force: true });
+	}
+});
+
+test('the addon throws for a plan that cannot be made, and for arguments that are not strings', () => {
+	const site = mkdtempSync(path.join(tmpdir(), 'kd-pages-error-'));
+	mkdirSync(path.join(site, 'src'), { recursive: true });
+	const config = path.join(site, 'kamado.config.jsonc');
+	writeFileSync(
+		config,
+		JSON.stringify({
+			dir: { input: 'src', output: 'out' },
+			pages: { overrides: 'missing.json' },
+		}),
+	);
+	try {
+		assert.throws(() => native().pages(config, '{}'), /cannot read pages\.overrides/);
+		assert.throws(
+			() => native().pages(config),
+			/pages: expected \(configPath, optionsJson\) strings/,
+		);
+	} finally {
+		rmSync(site, { recursive: true, force: true });
+	}
 });
 
 test('pages.files: [] builds the styles and scripts and no page (MIGRATION §2)', async () => {

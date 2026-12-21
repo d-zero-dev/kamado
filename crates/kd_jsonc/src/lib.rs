@@ -116,7 +116,7 @@ impl Value {
 	#[must_use]
 	pub fn to_json(&self) -> String {
 		let mut out = String::new();
-		self.write_json(&mut out, None);
+		self.write_json(&mut out);
 		out
 	}
 
@@ -138,11 +138,29 @@ impl Value {
 	#[must_use]
 	pub fn to_json_escaped(&self, escape: Escape) -> String {
 		let mut out = String::new();
-		self.write_json(&mut out, Some(escape));
+		self.write_json_with(&mut out, Some(escape));
 		out
 	}
 
-	fn write_json(&self, out: &mut String, escape: Option<Escape>) {
+	/// Appends the compact JSON of this value to `out`, as [`Value::to_json`] would return it,
+	/// without a string of its own: a caller that writes a large document one piece at a time
+	/// (a list of a hundred thousand entries, each with a `meta` of values) appends each piece
+	/// to the one buffer and never builds a tree of the whole.
+	///
+	/// # Example
+	///
+	/// ```
+	/// let v = kd_jsonc::parse(r#"{ "a": [1, 2.5] }"#).unwrap();
+	/// let mut out = String::from(r#"{"meta":"#);
+	/// v.write_json(&mut out);
+	/// out.push('}');
+	/// assert_eq!(out, r#"{"meta":{"a":[1,2.5]}}"#);
+	/// ```
+	pub fn write_json(&self, out: &mut String) {
+		self.write_json_with(out, None);
+	}
+
+	fn write_json_with(&self, out: &mut String, escape: Option<Escape>) {
 		match self {
 			Value::Null => out.push_str("null"),
 			Value::Bool(true) => out.push_str("true"),
@@ -155,7 +173,7 @@ impl Value {
 					if i > 0 {
 						out.push(',');
 					}
-					item.write_json(out, escape);
+					item.write_json_with(out, escape);
 				}
 				out.push(']');
 			}
@@ -167,7 +185,7 @@ impl Value {
 					}
 					write_string(k, out, escape);
 					out.push(':');
-					v.write_json(out, escape);
+					v.write_json_with(out, escape);
 				}
 				out.push('}');
 			}
@@ -296,6 +314,21 @@ fn write_string(s: &str, out: &mut String, escape: Option<Escape>) {
 		}
 	}
 	out.push('"');
+}
+
+/// Appends `s` to `out` as a JSON string: in double quotes, with `"` and `\` escaped and the
+/// control characters written as `\n`, `\t`, ... or `\u00xx`; every other character, non-ASCII
+/// included, as it is. It is how [`Value::write_json`] writes a string and a key.
+///
+/// # Example
+///
+/// ```
+/// let mut out = String::new();
+/// kd_jsonc::write_json_string("a \"b\"\n", &mut out);
+/// assert_eq!(out, r#""a \"b\"\n""#);
+/// ```
+pub fn write_json_string(s: &str, out: &mut String) {
+	write_string(s, out, None);
 }
 
 /// A parse error with a 1-based line and column.
