@@ -577,7 +577,8 @@ impl Parser<'_> {
 				next.kind == Kind::Punct
 					&& (next.punct == "(" || (self.ts && next.punct == "<"))
 					&& !next.nl_before
-			}) || (self.ts && self.is_p("<") && self.looks_like_generic_arrow()?);
+			})
+			|| (self.ts && self.is_p("<") && self.looks_like_generic_arrow()?);
 		if !starts_params || self.not_arrow.contains(&self.tok.start) {
 			return Ok(false);
 		}

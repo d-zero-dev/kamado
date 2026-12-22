@@ -885,7 +885,8 @@ fn fold_at(text: &str, width: usize) -> Vec<String> {
 	for i in 0..=b.len() {
 		let breaks = i == b.len()
 			|| (b[i] == b' '
-				&& i > 0 && b[i - 1] != b' '
+				&& i > 0
+				&& b[i - 1] != b' '
 				&& b.get(i + 1).is_some_and(|n| *n != b' '));
 		if !breaks {
 			continue;

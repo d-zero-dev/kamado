@@ -64,9 +64,10 @@ pub fn is_script_like(node: &Node) -> bool {
 		&& matches!(
 			node.full_name().as_str(),
 			"script" | "style" | "svg:style" | "svg:script"
-		) || (node.kind == Kind::Element
-		&& node.is_unknown_namespace()
-		&& matches!(node.name.as_str(), "script" | "style"))
+		)
+		|| (node.kind == Kind::Element
+			&& node.is_unknown_namespace()
+			&& matches!(node.name.as_str(), "script" | "style"))
 }
 
 /// The CSS `white-space` value prettier assumes for an element.
@@ -327,10 +328,11 @@ fn merge_if_conditional_start_end_comment_into_element_opening_tag(ast: &mut Ast
 				&& prev.is_some_and(|p| {
 					nodes[p].kind == Kind::IeConditionalStartComment
 						&& nodes[p].span.end == nodes[child].start_span.start
-				}) && first.is_some_and(|f| {
-				nodes[f].kind == Kind::IeConditionalEndComment
-					&& nodes[f].span.start == nodes[child].start_span.end
-			});
+				})
+				&& first.is_some_and(|f| {
+					nodes[f].kind == Kind::IeConditionalEndComment
+						&& nodes[f].span.start == nodes[child].start_span.end
+				});
 			let (Some(prev), Some(first), true) = (prev, first, matches) else {
 				return Retain::Keep;
 			};

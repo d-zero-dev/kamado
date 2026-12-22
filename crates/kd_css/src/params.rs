@@ -42,7 +42,8 @@ fn reduce_nodes(nodes: &mut [ValueNode]) {
 					&& name.to_ascii_lowercase().find("-aspect-ratio") == Some(3)
 					&& let (Some(a), Some(b)) = (inner[2].word(), inner[4].word())
 					&& let (Ok(x), Ok(y)) = (a.parse::<u64>(), b.parse::<u64>())
-					&& x > 0 && y > 0
+					&& x > 0
+					&& y > 0
 				{
 					let d = gcd(x, y);
 					inner[2] = ValueNode::Word((x / d).to_string());

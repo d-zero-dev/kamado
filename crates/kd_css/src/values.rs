@@ -522,11 +522,16 @@ fn reduce_transforms(value: &str) -> String {
 		match lower.as_str() {
 			"matrix3d" if values.len() == 16 => {
 				if is(15, 1.0)
-					&& is(2, 0.0) && is(3, 0.0)
-					&& is(6, 0.0) && is(7, 0.0)
-					&& is(8, 0.0) && is(9, 0.0)
-					&& is(10, 1.0) && is(11, 0.0)
-					&& is(14, 0.0) && inner.len() > 26
+					&& is(2, 0.0)
+					&& is(3, 0.0)
+					&& is(6, 0.0)
+					&& is(7, 0.0)
+					&& is(8, 0.0)
+					&& is(9, 0.0)
+					&& is(10, 1.0)
+					&& is(11, 0.0)
+					&& is(14, 0.0)
+					&& inner.len() > 26
 				{
 					let pick: Vec<ValueNode> = [0, 1, 2, 3, 8, 9, 10, 11, 24, 25, 26]
 						.iter()

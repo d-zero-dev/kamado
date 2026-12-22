@@ -83,15 +83,18 @@ fn takes_selector_list(name: &str) -> bool {
 		name,
 		":is"
 			| ":where"
-			| ":not" | ":has"
+			| ":not"
+			| ":has"
 			| ":matches"
 			| ":-webkit-any"
 			| ":-moz-any"
-			| ":any" | ":host"
+			| ":any"
+			| ":host"
 			| ":host-context"
 			| "::slotted"
 			| ":slotted"
-			| "::cue" | "::cue-region"
+			| "::cue"
+			| "::cue-region"
 	)
 }
 

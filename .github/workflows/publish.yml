@@ -60,12 +60,8 @@ jobs:
         with:
           node-version-file: package.json
 
-      # Same pin as rust.yml.
       - name: Install Rust toolchain
-        run: |
-          rustup toolchain install 1.98.1 --profile minimal
-          rustup default 1.98.1
-          rustc --version
+        uses: ./.github/actions/setup-rust
 
       # The Release PR changes the version of the packages and not that of Cargo.toml and
       # Cargo.lock; the addon reports `kd_napi <version>`, and the package carries it, so the two

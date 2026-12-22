@@ -169,7 +169,8 @@ fn is_safe_complex(s: &str) -> bool {
 								&& arg
 									.bytes()
 									.all(|c| c.is_ascii_digit() || matches!(c, b'n' | b'+' | b'-'))
-								|| arg == "odd" || arg == "even"
+								|| arg == "odd"
+								|| arg == "even"
 						}
 						// `:not()` with one simple selector inside.
 						"not" => !arg.contains([',', ' ', '>', '+', '~']) && is_safe_complex(arg),
