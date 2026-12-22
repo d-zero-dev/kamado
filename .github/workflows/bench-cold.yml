@@ -55,9 +55,7 @@ jobs:
         run: yarn install --immutable
 
       - name: Install Rust toolchain
-        run: |
-          rustup toolchain install 1.98.1 --profile minimal
-          rustup default 1.98.1
+        uses: ./.github/actions/setup-rust
 
       - name: Build addon
         run: cargo build --locked --offline --release -p kd_napi

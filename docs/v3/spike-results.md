@@ -47,7 +47,7 @@ x86_64 の SHA-NI と、命令を使った実装は採用していない（`kd_h
 
 ## ツールチェーンの固定
 
-`rust-toolchain.toml`で`channel = "1.98.1"`と`components`を指定すると、ローカルの`stable`と別のツールチェーンとして再インストールが走り、環境によっては中途半端な状態で失敗する（実測で確認）。再現ビルドのための固定は、CI（`.github/workflows/rust.yml`）が`rustup toolchain install 1.98.1`を明示して行う。ローカルは`rust-toolchain.toml`を置かず、同じ版を手で入れる（`development.md`）。
+`rust-toolchain.toml`で`channel = "1.98.1"`（実測当時の版）と`components`を指定すると、ローカルの`stable`と別のツールチェーンとして再インストールが走り、環境によっては中途半端な状態で失敗する（実測で確認）。再現ビルドのための固定は、CI が`.github/actions/setup-rust/action.yml`で版を明示して行う。ローカルは`rust-toolchain.toml`を置かず、同じ版を手で入れる（`development.md`）。
 
 ## v2 の基準値（`v2`ブランチの`yarn bench --full`、同一マシン、1 回計測）
 

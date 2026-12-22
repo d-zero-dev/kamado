@@ -17,7 +17,7 @@ node scripts/check-rust-no-external-crates.mjs
 
 **前提**: `cargo test`の前に、リポジトリのルートで`yarn install`を済ませておく。一部のテストが`node_modules`の esbuild の実行ファイル（Node が`esbuild`パッケージから解決する`@esbuild/<os>-<arch>`。`crates/kd_core/src/minifiers.rs`の`esbuild_for_tests`。そのため Node も要る）を呼び、無ければ「run `yarn install`」で失敗する。Rust のテストが`node_modules`に頼るのは、この esbuild の実行ファイルだけで、oracle（prettier など）を実行時に呼ぶテストは無い。oracle の出力は、`scripts/`が事前にコミット済みの表と golden に書く。コミットしないコーパスを読む`--ignored`のテストは、`scripts/fuzz-*.mjs`で先にコーパスを作る（「何を更新したら、何を作り直すか」）。
 
-ツールチェーンの版は`.github/workflows/rust.yml`で固定している。`rust-toolchain.toml`は置かない。置くと、ローカルの`stable`とは別のツールチェーンが再インストールされ、環境によっては中途半端な状態で失敗する。
+ツールチェーンの版は`.github/actions/setup-rust/action.yml`の 1 か所で固定し、各ワークフローはこの action で入れる。版の更新は Renovate が PR にする。この PR は自動マージしない。必須チェックは`cargo test`と Linux の clippy を実行しないので、人が`rust.yml`の結果を確かめてからマージする。手元で CI と同じ版を使うには、`rustup toolchain install <版> --component rustfmt --component clippy`で入れる。`yarn lint`と`yarn lint:check`の rustfmt と clippy は、`scripts/cargo-ci.mjs`が action の版を読んで実行する。`cargo`を直接呼ぶときは`cargo +<版> …`とする。`Cargo.toml`の`rust-version`はビルドに必要な下限で、CI の版とは別に手で上げる（Renovate は上げない）。新しい版の rustfmt や clippy が指摘を出す場合は、その PR に修正を足す。`rust-toolchain.toml`は置かない。置くと、ローカルの`stable`とは別のツールチェーンが再インストールされ、環境によっては中途半端な状態で失敗する。
 
 ## クレートの構成
 
