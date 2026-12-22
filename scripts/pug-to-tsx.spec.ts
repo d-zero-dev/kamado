@@ -8,9 +8,11 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { buildSync } from 'esbuild';
 import ts from 'typescript';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 
@@ -2402,6 +2404,1161 @@ html
 					false,
 				);
 				expect(said).not.toContain('plain.json');
+			});
+		});
+
+		describe('case / when, and the mixins of a layout', () => {
+			// A converted page as a function of its props, rendered by the runtime of kamado.
+			// The classic JSX transform of esbuild stands in for the compiler of the build: what
+			// is compared is what the converted code evaluates to, against what Pug 3.0.3 wrote
+			// for the same template and locals (Pug is not a dependency of this repository).
+			const load = (output: string, page: string) => {
+				const shim = path.join(root, 'jsx-shim.js');
+				writeFileSync(
+					shim,
+					`import { Fragment, k } from ${JSON.stringify(path.join(dist, 'runtime.js'))};
+export const _Fragment = Fragment;
+export const _h = (type, props, ...children) =>
+	k(type, children.length === 0 ? { ...props } : { ...props, children: children.length === 1 ? children[0] : children });
+`,
+				);
+				const outfile = path.join(output, `${page.replaceAll('/', '-')}.cjs`);
+				buildSync({
+					entryPoints: [path.join(output, '__assets/htdocs', `${page}.tsx`)],
+					bundle: true,
+					format: 'cjs',
+					platform: 'node',
+					outfile,
+					jsx: 'transform',
+					jsxFactory: '_h',
+					jsxFragment: '_Fragment',
+					inject: [shim],
+					alias: { 'kamado/jsx': path.join(dist, 'index.js') },
+					logLevel: 'silent',
+				});
+				const module = createRequire(import.meta.url)(outfile) as {
+					default: (props: Record<string, unknown>) => unknown;
+				};
+				return (props: Record<string, unknown> = {}) =>
+					String(module.default(props))
+						.replace(/^<!DOCTYPE html>/i, '')
+						// The runtime writes this between two texts that are next to each other.
+						.replaceAll('<!-- -->', '');
+			};
+
+			// A page whose body is the given Pug.
+			const body = (code: string) =>
+				`html\n  body\n${code.replaceAll(/^(?=.)/gm, '    ')}`;
+
+			const CASE_PAGES: Record<string, string> = {
+				'__assets/htdocs/issue.pug': `- const kind = 'a'
+html
+  body
+    case kind
+      when 'a'
+        p A
+      when 'b'
+        p B
+      default
+        p other
+`,
+				'__assets/htdocs/fall.pug': body(
+					"case k\n  when 'a'\n  when 'b'\n    p AB\n  default\n    p D\n  when 'c'\n    p C\n    | t\n",
+				),
+				'__assets/htdocs/strict.pug': body(
+					"case k\n  when '1'\n    p S\n  when 1\n    p N\n  when 'x', 'y'\n    p C\n",
+				),
+				'__assets/htdocs/brk.pug': body(
+					"case k\n  when 'a'\n    - break\n  when 'b'\n    p 1\n    - break\n    p 2\n",
+				),
+				'__assets/htdocs/brkif.pug': body(
+					"case k\n  when 'a'\n    if x\n      p X\n      - break\n    else if y\n      p Y\n    p A\n",
+				),
+				'__assets/htdocs/nest.pug': body(
+					"each v in ['a','b']\n  case v\n    when k\n      case v\n        when 'a': b x\n        default: i y\n    default\n      p= v\n",
+				),
+				'__assets/htdocs/pre.pug': body(
+					"pre\n  case k\n    when 'a'\n      | a\n      |  b\n",
+				),
+				'__assets/htdocs/assign.pug': body(
+					"- var q = '0'\ncase k\n  when 'a'\n    - q = 'q'\n    p A\np= q\n",
+				),
+				'__assets/htdocs/defines.pug': body(
+					"case k\n  when 'a'\n    mixin g\n      p g\n    +g\n",
+				),
+				'__assets/htdocs/branchvars.pug': body(
+					"if x\n  - var cls = 'a'\n  p(class=cls) 1\nelse\n  - var cls = 'b'\n  p(class=cls) 2\n",
+				),
+			};
+
+			describe('case / when', () => {
+				let output: string;
+				let said: string;
+				beforeAll(() => {
+					({ output, said } = convertProject('case-pages', CASE_PAGES));
+				}, 60_000);
+
+				const page = (name: string) =>
+					readFileSync(path.join(output, `__assets/htdocs/${name}.tsx`), 'utf8');
+				const wrap = (html: string) => `<html><body>${html}</body></html>`;
+
+				test.each([
+					['issue', {}, '<p>A</p>'],
+					['fall', { k: 'a' }, '<p>AB</p>'],
+					['fall', { k: 'b' }, '<p>AB</p>'],
+					['fall', { k: 'c' }, '<p>C</p>t'],
+					['fall', { k: 'z' }, '<p>D</p>'],
+					['strict', { k: 1 }, '<p>N</p>'],
+					['strict', { k: '1' }, '<p>S</p>'],
+					// Pug writes `case 'x', 'y':`, which matches the last value only.
+					['strict', { k: 'x' }, ''],
+					['strict', { k: 'y' }, '<p>C</p>'],
+					['brk', { k: 'a' }, ''],
+					['brk', { k: 'b' }, '<p>1</p>'],
+					['brk', { k: 'z' }, ''],
+					['brkif', { k: 'a', x: 1 }, '<p>X</p>'],
+					['brkif', { k: 'a', y: 1 }, '<p>Y</p><p>A</p>'],
+					['brkif', { k: 'a' }, '<p>A</p>'],
+					['nest', { k: 'a' }, '<b>x</b><p>b</p>'],
+					['nest', { k: 'b' }, '<p>a</p><i>y</i>'],
+					['pre', { k: 'a' }, '<pre>a\n b</pre>'],
+					['assign', { k: 'a' }, '<p>A</p><p>q</p>'],
+					['assign', { k: 'z' }, '<p>0</p>'],
+					['defines', { k: 'a' }, '<p>g</p>'],
+					['branchvars', { x: 1 }, '<p class="a">1</p>'],
+					['branchvars', { x: 0 }, '<p class="b">2</p>'],
+				])('renders %s with %o as Pug does', (name, props, html) => {
+					expect(load(output, name)(props)).toBe(wrap(html));
+				});
+
+				test('writes each case of the switch with braces', () => {
+					expect(page('issue')).toContain("case 'a': {");
+					expect(page('issue')).toContain('default: {');
+				});
+
+				test('warns of a when whose values are joined by a comma, which match the last only', () => {
+					expect(said).toContain(
+						"warning: __assets/htdocs/strict.pug: when 'x', 'y' matches only the last value, as in Pug: write one `when` for each",
+					);
+				});
+
+				test('passes the type check of the strictest configuration', () => {
+					expect(typeErrorsOf(output)).toBe('');
+				}, 120_000);
+			});
+
+			test.each([
+				[
+					'declared in a when and read after the case',
+					"case k\n  when 'a'\n    - var q = 'q'\n    p A\np= q\n",
+					'q is declared inside an if, a case or a tag and read outside of it (Pug keeps it): write it by hand',
+				],
+				[
+					'declared in an if and read after it',
+					"if k\n  - var q = 'q'\n  p A\np= q\n",
+					'q is declared inside an if, a case or a tag and read outside of it (Pug keeps it): write it by hand',
+				],
+				[
+					'declared in a tag of an if and read after the tag',
+					"if k\n  div\n    - var q = 'q'\n  p= q\n",
+					'q is declared inside an if, a case or a tag and read outside of it (Pug keeps it): write it by hand',
+				],
+				[
+					'a break inside an each',
+					"case k\n  when 'a'\n    each v in [1]\n      - break\n",
+					'- break is converted only as a statement of a when, or of an if in it: write it by hand',
+				],
+				[
+					'a break inside a tag',
+					"case k\n  when 'a'\n    div\n      - break\n",
+					'- break is converted only as a statement of a when, or of an if in it: write it by hand',
+				],
+			])('fails the run for %s', (name, code, message) => {
+				const { status, said } = failedRun(`case-stop-${name.replaceAll(/\W+/g, '-')}`, {
+					'__assets/htdocs/index.pug': body(code),
+				});
+				expect(status).toBe(1);
+				expect(said).toContain(`not converted: __assets/htdocs/index.pug: ${message}`);
+			});
+
+			test('fails the run when a file included after an if reads a variable of the if', () => {
+				const { status, said } = failedRun('case-stop-include', {
+					'__assets/_libs/component/part.pug': 'p= q\n',
+					'__assets/htdocs/index.pug': body(
+						"if k\n  - var q = 'q'\n  p A\ninclude /component/part.pug\n",
+					),
+				});
+				expect(status).toBe(1);
+				expect(said).toContain(
+					'not converted: __assets/htdocs/index.pug: q is declared inside an if, a case or a tag',
+				);
+			});
+
+			test('fails the run when a mixin called after an if reads a variable of the if', () => {
+				const { status, said } = failedRun('case-stop-mixin', {
+					'__assets/htdocs/index.pug': `mixin g\n  p= q\n${body("if k\n  - var q = 'q'\n  p A\n+g\n")}`,
+				});
+				expect(status).toBe(1);
+				expect(said).toContain(
+					'not converted: __assets/htdocs/index.pug: q is declared inside an if, a case or a tag',
+				);
+			});
+
+			test('converts an include after an if that does not read the variable of the if', () => {
+				const { output } = convertProject('case-include-unread', {
+					'__assets/_libs/component/part.pug': 'p part\n',
+					'__assets/htdocs/index.pug': body(
+						"if k\n  - var q = 'q'\n  p= q\ninclude /component/part.pug\n",
+					),
+				});
+				expect(load(output, 'index')({ k: 1 })).toBe(
+					'<html><body><p>q</p><p>part</p></body></html>',
+				);
+			});
+
+			const G = 'mixin g(n)\n  p= n\n';
+			const SLOT = 'html\n  body\n    block content\n';
+			const CALL = "block content\n  +g('a')\n";
+			const child = (layout: string, code: string) =>
+				`extends /layouts/${layout}.pug\n${code}`;
+
+			const LAYOUT_PAGES: Record<string, string> = {
+				'__assets/_libs/mixin/m.pug': G,
+				'__assets/_libs/mixin/b.pug': G,
+				'__assets/_libs/mixin/a.pug': 'include /mixin/b.pug\nmixin o\n  p o\n',
+				'__assets/_libs/mixin/only.pug': 'include /mixin/b.pug\n',
+				'__assets/_libs/mixin/x.pug': 'mixin g(n)\n  p x#{n}\n',
+				'__assets/_libs/mixin/y.pug': 'include /mixin/x.pug\n',
+				'__assets/_libs/mixin/z.pug': 'mixin g(n)\n  p z#{n}\n',
+				'__assets/_libs/layouts/top-layout.pug': G + SLOT,
+				'__assets/htdocs/top.pug': child('top-layout', CALL),
+				'__assets/_libs/layouts/inner-layout.pug':
+					'html\n  body\n    mixin g(n)\n      p= n\n    block content\n',
+				'__assets/htdocs/inner.pug': child('inner-layout', CALL),
+				'__assets/_libs/layouts/head-layout.pug':
+					'html\n  head\n    include /mixin/m.pug\n  body\n    block content\n',
+				'__assets/htdocs/head.pug': child('head-layout', CALL),
+				'__assets/_libs/layouts/root-layout.pug': G + SLOT,
+				'__assets/_libs/layouts/middle-layout.pug':
+					'extends /layouts/root-layout.pug\nblock content\n  div\n    block inner\n',
+				'__assets/htdocs/grand.pug': child('middle-layout', "block inner\n  +g('a')\n"),
+				'__assets/htdocs/transitive.pug':
+					"include /mixin/a.pug\nhtml\n  body\n    +g('a')\n    +o\n",
+				'__assets/htdocs/bare.pug':
+					"include /mixin/only.pug\nhtml\n  body\n    +g('a')\n",
+				'__assets/_libs/layouts/ptrans-layout.pug': `include /mixin/a.pug\n${SLOT}`,
+				'__assets/htdocs/ptrans.pug': child('ptrans-layout', CALL),
+				'__assets/_libs/layouts/plain-layout.pug': SLOT,
+				'__assets/htdocs/childinc.pug': child(
+					'plain-layout',
+					`include /mixin/m.pug\n${CALL}`,
+				),
+				'__assets/_libs/layouts/withm-layout.pug': `include /mixin/m.pug\n${SLOT}`,
+				'__assets/htdocs/sameinc.pug': child(
+					'withm-layout',
+					`include /mixin/m.pug\n${CALL}`,
+				),
+				'__assets/htdocs/childmixin.pug': child(
+					'top-layout',
+					"mixin h\n  +g('h')\nblock content\n  +h\n",
+				),
+				'__assets/_libs/layouts/pre-layout.pug': `mixin g\n  | a\n  |   b\n${SLOT}`,
+				'__assets/htdocs/pre.pug': child('pre-layout', 'block content\n  pre\n    +g\n'),
+				'__assets/_libs/layouts/blk-layout.pug': `mixin w\n  div\n    block\n${SLOT}`,
+				'__assets/htdocs/blk.pug': child('blk-layout', 'block content\n  +w\n    p in\n'),
+				'__assets/_libs/layouts/const-layout.pug': `- const T = 't'\nmixin g(n)\n  p= n + T\n${SLOT}`,
+				'__assets/htdocs/const.pug': child('const-layout', CALL),
+				'__assets/_libs/layouts/vars-layout.pug': `block vars\n  - var T = 'base'\nmixin g(n)\n  p= n + T\n${SLOT}`,
+				'__assets/htdocs/vars.pug': child(
+					'vars-layout',
+					`block vars\n  - var T = 'child'\n${CALL}`,
+				),
+				'__assets/_libs/layouts/inline-layout.pug':
+					"block vars\n  - var T = 'base'\nmixin g(n)\n  p= n + T\nhtml\n  body\n    +g('b')\n    block content\n",
+				'__assets/htdocs/inline.pug': child('inline-layout', 'block content\n  p x\n'),
+				'__assets/_libs/layouts/chain-layout.pug': `mixin a\n  +b\nmixin b\n  p b\n${SLOT}`,
+				'__assets/htdocs/chain.pug': child('chain-layout', 'block content\n  +a\n'),
+				'__assets/_libs/layouts/iconst-layout.pug': `- const T = 't'\nhtml\n  body\n    mixin g(n)\n      p= n + T\n    block content\n`,
+				'__assets/htdocs/iconst.pug': child('iconst-layout', CALL),
+				'__assets/_libs/layouts/ipre-layout.pug':
+					'html\n  body\n    mixin g\n      | a\n      |   b\n    block content\n',
+				'__assets/htdocs/ipre.pug': child(
+					'ipre-layout',
+					'block content\n  pre\n    +g\n',
+				),
+				'__assets/_libs/layouts/iroot-layout.pug':
+					'html\n  body\n    mixin g(n)\n      p= n\n    block content\n',
+				'__assets/_libs/layouts/imiddle-layout.pug':
+					'extends /layouts/iroot-layout.pug\n',
+				'__assets/htdocs/igrand.pug': child('imiddle-layout', CALL),
+				'__assets/htdocs/dup.pug':
+					"include /mixin/z.pug\ninclude /mixin/y.pug\nhtml\n  body\n    +g('a')\n",
+			};
+
+			describe('the mixins of a layout and of the files an include reaches', () => {
+				let output: string;
+				beforeAll(() => {
+					({ output } = convertProject('layout-mixins', LAYOUT_PAGES));
+				}, 60_000);
+
+				test.each([
+					['top', '<p>a</p>'],
+					['inner', '<p>a</p>'],
+					['grand', '<div><p>a</p></div>'],
+					['transitive', '<p>a</p><p>o</p>'],
+					['bare', '<p>a</p>'],
+					['ptrans', '<p>a</p>'],
+					['childinc', '<p>a</p>'],
+					['sameinc', '<p>a</p>'],
+					['childmixin', '<p>h</p>'],
+					['pre', '<pre>a\n  b</pre>'],
+					['blk', '<div><p>in</p></div>'],
+					['const', '<p>at</p>'],
+					['vars', '<p>achild</p>'],
+					['inline', '<p>bbase</p><p>x</p>'],
+					['chain', '<p>b</p>'],
+					// A mixin inside a tag of a layout, which the layout exports for the page.
+					['iconst', '<p>at</p>'],
+					['ipre', '<pre>a\n  b</pre>'],
+					['igrand', '<p>a</p>'],
+					// The later definition wins, as in Pug.
+					['dup', '<p>xa</p>'],
+				])('renders %s as Pug does', (name, html) => {
+					expect(load(output, name)()).toBe(`<html><body>${html}</body></html>`);
+				});
+
+				test('renders the mixin that a layout includes in its head', () => {
+					expect(load(output, 'head')()).toBe(
+						'<html><head></head><body><p>a</p></body></html>',
+					);
+				});
+
+				test('imports the component of the layout and its mixins in one statement', () => {
+					const page = readFileSync(path.join(output, '__assets/htdocs/top.tsx'), 'utf8');
+					expect(page).toContain(
+						"import TopLayout, { G } from '../_libs/layouts/top-layout.tsx';",
+					);
+				});
+
+				test('passes the type check of the strictest configuration', () => {
+					expect(typeErrorsOf(output)).toBe('');
+				}, 120_000);
+			});
+
+			const NAME_PAGES: Record<string, string> = {
+				// The component of a file is named after the file: an import of the same name is
+				// given another one.
+				'__assets/_libs/layouts/same.pug': SLOT,
+				'__assets/htdocs/same.pug': child('same', 'block content\n  p x\n'),
+				'__assets/_libs/component/header.pug': 'header x\n',
+				'__assets/htdocs/header.pug': body('include /component/header.pug\n'),
+				'__assets/_libs/a/box.pug': 'p A\n',
+				'__assets/_libs/b/box.pug': 'p B\n',
+				'__assets/htdocs/boxes.pug': body(
+					'include /a/box.pug\ninclude /b/box.pug\npre\n  include /a/box.pug\n  include /b/box.pug\n',
+				),
+				'__assets/_libs/mixin/named.pug': 'mixin named\n  p i\nmixin other\n  p o\n',
+				'__assets/htdocs/named.pug': `include /mixin/named.pug\n${body('+other\n+named\npre\n  +named\n')}`,
+				// A parameter that the body does not read is not taken from the props.
+				'__assets/htdocs/params.pug': `mixin g(n)\n  p x\nmixin h({ a, b } = {})\n  p= a\nmixin i(a, b = a)\n  p y\n${body("+g('1')\n+h({ a: 'A', b: 'B' })\n+i('2')\n")}`,
+				// What the block of a call declares stays in the block.
+				'__assets/htdocs/blockvar.pug': `mixin w\n  div\n    block\n${body('+w\n  - var q = 1\n  p= q\np= q\n')}`,
+				'__assets/htdocs/blockshadow.pug': `mixin w\n  div\n    block\n${body('- var q = 0\n+w\n  - var q = 1\n  p= q\np= q\n')}`,
+				'__assets/htdocs/blockassign.pug': `mixin w\n  div\n    block\n${body('+w\n  - z = 1\n  p= z\np= z\n')}`,
+				// A mixin inside a tag of an included file.
+				'__assets/_libs/component/inner.pug':
+					"- const T = 't'\ndiv\n  mixin g(n)\n    p= n + T\n",
+				'__assets/htdocs/incinner.pug': body("include /component/inner.pug\n+g('a')\n"),
+				// The component and the mixins of one file come with one statement.
+				'__assets/_libs/mixin/both.pug': 'mixin g\n  p g\np body\n',
+				'__assets/htdocs/bodyinc.pug': body('include /mixin/both.pug\n+g\n'),
+				'__assets/_libs/layouts/base.pug': `mixin base\n  p b\n${SLOT}`,
+				'__assets/htdocs/basemixin.pug': child('base', 'block content\n  +base\n'),
+			};
+
+			describe('the names of imports, parameters, blocks and included mixins', () => {
+				let output: string;
+				beforeAll(() => {
+					({ output } = convertProject('name-pages', NAME_PAGES));
+				}, 60_000);
+
+				const wrap = (html: string) => `<html><body>${html}</body></html>`;
+
+				test.each<[string, Record<string, unknown>, string]>([
+					['same', {}, '<p>x</p>'],
+					['header', {}, '<header>x</header>'],
+					['boxes', {}, '<p>A</p><p>B</p><pre><p>A</p><p>B</p></pre>'],
+					['named', {}, '<p>o</p><p>i</p><pre><p>i</p></pre>'],
+					['params', {}, '<p>x</p><p>A</p><p>y</p>'],
+					['blockvar', {}, '<div><p>1</p></div><p></p>'],
+					['blockvar', { q: 'L' }, '<div><p>1</p></div><p>L</p>'],
+					['blockshadow', {}, '<div><p>1</p></div><p>0</p>'],
+					['blockassign', {}, '<div><p>1</p></div><p>1</p>'],
+					['incinner', {}, '<div></div><p>at</p>'],
+					['bodyinc', {}, '<p>body</p><p>g</p>'],
+					['basemixin', {}, '<p>b</p>'],
+				])('renders %s as Pug does with %o', (name, props, html) => {
+					expect(load(output, name)(props)).toBe(wrap(html));
+				});
+
+				test('imports the component and the mixins of an included file in one statement', () => {
+					const page = readFileSync(
+						path.join(output, '__assets/htdocs/bodyinc.tsx'),
+						'utf8',
+					);
+					expect(page).toContain(
+						"import BothBody, { G } from '../_libs/mixin/both.tsx';",
+					);
+				});
+
+				test('passes the type check of the strictest configuration', () => {
+					expect(typeErrorsOf(output)).toBe('');
+				}, 120_000);
+			});
+
+			test.each([
+				[
+					'a mixin inside a tag of an included file reads a variable of that file',
+					{
+						'__assets/_libs/component/c.pug': '- var v = k\ndiv\n  mixin g\n    p= v\n',
+						'__assets/htdocs/index.pug': body('include /component/c.pug\n+g\n'),
+					},
+					'the mixin g of __assets/_libs/component/c.pug reads v, which its file declares and a file that includes it cannot pass: write it by hand',
+				],
+				[
+					'a mixin inside a mixin of a layout reads a parameter of that mixin',
+					{
+						'__assets/_libs/layouts/base.pug': `mixin a(x)\n  mixin g\n    p= x\n${SLOT}`,
+						'__assets/htdocs/index.pug': child('base', 'block content\n  +g\n'),
+					},
+					'the mixin g of __assets/_libs/layouts/base.pug reads x, which the layout or a file that it includes declares and a page that extends it cannot pass: write it by hand',
+				],
+			])('fails the run when %s', (name, files, message) => {
+				const { status, said } = failedRun(
+					`inner-stop-${name.replaceAll(/\W+/g, '-')}`,
+					files,
+				);
+				expect(status).toBe(1);
+				expect(said).toContain(`not converted: __assets/htdocs/index.pug: ${message}`);
+			});
+
+			const INC_G = { '__assets/_libs/mixin/m.pug': 'mixin g\n  p inc\n' };
+			const SCOPE_PAGES: Record<string, string> = {
+				...INC_G,
+				// The definition after the include wins, as in Pug.
+				'__assets/htdocs/over.pug': `include /mixin/m.pug\nmixin g\n  p own\n${body('+g\n')}`,
+				// The default of a parameter reads a variable of the page.
+				'__assets/htdocs/defaults.pug': `mixin g(a = title, b = a)\n  p= b\n${body("+g\n- var title = 'V'\n+g\n")}`,
+				// What of a pattern nothing reads is left out.
+				'__assets/htdocs/patterns.pug': `mixin g({ list: [a, b], o: { c, d } = {} })\n  p= b\n  p= d\nmixin h({ list: [{ e, f }] })\n  p= f\n${body('+g({ list: [1, 2], o: { c: 3, d: 4 } })\n+h({ list: [{ e: 5, f: 6 }] })\n')}`,
+				'__assets/htdocs/arrays.pug': `mixin g([a, b], c)\n  p= b\n  p= c\nmixin h([d] = [9])\n  p= d\n${body('+g([1, 2], 3)\n+h\n')}`,
+				// The layout reads the name before the block that declares it, or in a loop of
+				// its own name.
+				'__assets/_libs/layouts/before.pug':
+					'html\n  body\n    p= t\n    block content\n    each u in [2]\n      p= u\n',
+				'__assets/htdocs/before.pug': child(
+					'before',
+					'block content\n  - var t = 1\n  - var u = 3\n  p= t\n',
+				),
+			};
+
+			describe('the order of definitions, defaults and patterns of parameters', () => {
+				let output: string;
+				beforeAll(() => {
+					({ output } = convertProject('scope-pages', SCOPE_PAGES));
+				}, 60_000);
+
+				test.each<[string, Record<string, unknown>, string]>([
+					['over', {}, '<p>own</p>'],
+					['defaults', { title: 'T' }, '<p>T</p><p>V</p>'],
+					['patterns', {}, '<p>2</p><p>4</p><p>6</p>'],
+					['arrays', {}, '<p>2</p><p>3</p><p>9</p>'],
+					['before', { t: 'L' }, '<p>L</p><p>1</p><p>2</p>'],
+				])('renders %s as Pug does with %o', (name, props, html) => {
+					expect(load(output, name)(props)).toBe(`<html><body>${html}</body></html>`);
+				});
+
+				test('passes the type check of the strictest configuration', () => {
+					expect(typeErrorsOf(output)).toBe('');
+				}, 120_000);
+			});
+
+			test.each([
+				[
+					'a mixin is defined before an include that has one of the same name',
+					{
+						...INC_G,
+						'__assets/htdocs/index.pug': `mixin g\n  p own\ninclude /mixin/m.pug\n${body('+g\n')}`,
+					},
+					'the mixin g is defined before an include that has one of the same name (Pug uses the included one): write it by hand',
+				],
+				[
+					'a mixin is called between an include and a definition of the same name',
+					{
+						...INC_G,
+						'__assets/htdocs/index.pug': `include /mixin/m.pug\n+g\nmixin g\n  p own\n+g\n`,
+					},
+					'the mixin g is called before its definition and after an include that has one of the same name (Pug calls the included one): write it by hand',
+				],
+				[
+					'the layout reads a variable that a block of the page declares',
+					{
+						'__assets/_libs/layouts/base.pug':
+							'html\n  body\n    block content\n    p= t\n',
+						'__assets/htdocs/index.pug': child(
+							'base',
+							'block content\n  - var t = 1\n  p x\n',
+						),
+					},
+					'the layout reads t, which a block of the page declares (Pug reads that value): declare it in the layout or in block vars: write it by hand',
+				],
+				[
+					'a loop variable takes the name of a component',
+					{
+						'__assets/htdocs/index.pug': `mixin item(n)\n  p= n\n${body("each Item in ['a']\n  +item(Item)\n")}`,
+					},
+					'the variable Item takes the name of a component that is rendered where it is seen: rename the variable',
+				],
+				[
+					'a variable takes the name of an included component',
+					{
+						'__assets/_libs/component/box.pug': 'p box\n',
+						'__assets/htdocs/index.pug': body(
+							'- var Box = 1\ninclude /component/box.pug\np= Box\n',
+						),
+					},
+					'the variable Box takes the name of a component that is rendered where it is seen: rename the variable',
+				],
+			])('fails the run when %s', (name, files, message) => {
+				const { status, said } = failedRun(
+					`scope-stop-${name.replaceAll(/\W+/g, '-')}`,
+					files,
+				);
+				expect(status).toBe(1);
+				expect(said).toContain(`not converted: __assets/htdocs/index.pug: ${message}`);
+			});
+
+			const COMMENT_PAGES: Record<string, string> = {
+				// A comment with a block is its text, as Pug writes it.
+				'__assets/htdocs/block.pug': body(
+					'//\n  hello\n  block\n//[if IE]\n  p x\n// head\n  p y\n//- gone\n  p z\n',
+				),
+				// The comments of a file of mixins are written where it is included.
+				'__assets/_libs/mixin/noted.pug': '// from file\nmixin m\n  p m\n//- gone\n',
+				'__assets/htdocs/noted.pug': body('include /mixin/noted.pug\n+m\n'),
+				// Two files with a mixin of one name, each called after its include.
+				'__assets/_libs/mixin/a.pug': 'mixin m\n  p a\n',
+				'__assets/_libs/mixin/b.pug': 'mixin m\n  p b\n',
+				'__assets/htdocs/twice.pug': body(
+					'include /mixin/a.pug\n+m\ninclude /mixin/b.pug\n+m\n',
+				),
+				// What is called has the name of its own, so the one of the if is not read.
+				'__assets/_libs/component/own.pug': "- var cls = 'c'\np= cls\n",
+				'__assets/htdocs/own.pug': `mixin m({ cls })\n  p= cls\n${body("if x\n  - var cls = 'a'\n  p= cls\n+m({ cls: 'z' })\ninclude /component/own.pug\n")}`,
+			};
+
+			describe('comments, and names that are used again', () => {
+				let output: string;
+				beforeAll(() => {
+					({ output } = convertProject('comment-pages', COMMENT_PAGES));
+				}, 60_000);
+
+				test.each<[string, Record<string, unknown>, string]>([
+					['block', {}, '<!--hello\nblock--><!--[if IE]p x--><!-- headp y-->'],
+					['noted', {}, '<!-- from file--><p>m</p>'],
+					['twice', {}, '<p>a</p><p>b</p>'],
+					['own', { x: 1 }, '<p>a</p><p>z</p><p>c</p>'],
+					['own', {}, '<p>z</p><p>c</p>'],
+				])('renders %s as Pug does with %o', (name, props, html) => {
+					expect(load(output, name)(props)).toBe(`<html><body>${html}</body></html>`);
+				});
+
+				test('passes the type check of the strictest configuration', () => {
+					expect(typeErrorsOf(output)).toBe('');
+				}, 120_000);
+			});
+
+			// A mixin that reads the value a name has at the call, not the one it began with.
+			test.each([
+				['assigns again', "- var t = 'a'\n- t = 'b'\n", '    mixin a\n      p= t\n'],
+				[
+					'changes with a method',
+					"- var t = []\n- t.push('x')\n",
+					'    mixin a\n      p= t\n',
+				],
+				[
+					'changes with a method, for a mixin at its top',
+					"- var t = []\n- t.push('x')\nmixin a\n  p= t\n",
+					'',
+				],
+			])(
+				'fails the run when the layout %s a variable that its mixin reads',
+				(name, head, inside) => {
+					const { status, said } = failedRun(`mutated-${name.replaceAll(/\W+/g, '-')}`, {
+						'__assets/_libs/layouts/base.pug': `${head}html\n  body\n${inside}    block content\n`,
+						'__assets/htdocs/index.pug': child('base', 'block content\n  +a\n'),
+					});
+					expect(status).toBe(1);
+					expect(said).toContain(
+						'not converted: __assets/htdocs/index.pug: the mixin a of __assets/_libs/layouts/base.pug reads t, which the layout or a file that it includes declares and a page that extends it cannot pass: write it by hand',
+					);
+				},
+			);
+
+			const Q = '- var q = 1\n';
+			const EDGE_PAGES: Record<string, string> = {
+				// A `let` of an if shadows, and an assignment after it writes the outer one.
+				'__assets/htdocs/shadow.pug': body(
+					'- var q = 0\nif k\n  - let q = 1\n  p= q\np= q\n',
+				),
+				'__assets/htdocs/after.pug': body(`if k\n  ${Q}  p= q\n- q = 2\np= q\n`),
+				'__assets/htdocs/loop.pug': body(`if k\n  ${Q}  p= q\neach q in [2]\n  p= q\n`),
+				'__assets/htdocs/param.pug': `mixin g\n  +h(1)\nmixin h(q)\n  p= q\n${body(`if k\n  ${Q}  p= q\n+g\n`)}`,
+				// A function declared again after an if that did not run.
+				'__assets/htdocs/refn.pug': body(
+					'if k\n  - var f = 1\n  p= f\n- function f() { return 2 }\np= f()\n',
+				),
+				// The value of a `case` does not hide a variable of its name.
+				'__assets/htdocs/subject.pug': body(
+					"- var _case = 'v'\ncase k\n  when true\n    p= _case\n",
+				),
+				'__assets/htdocs/effect.pug': body(
+					'- var n = 0\ncase k\n  when n++, true\n    p a\np= n\n',
+				),
+				// A default that nothing reads still runs.
+				'__assets/htdocs/run.pug': `mixin g(d = l.push('x'))\n  p y\n${body("- var l = ['a']\n+g\np= l.join()\n")}`,
+				// Patterns: what is read of an array, a default and a rest (which Pug takes only of
+				// an object in an array).
+				'__assets/htdocs/rest.pug': `mixin g({ list: [{ e = 'd' }, f] })\n  p= e\nmixin h({ list: [{ e: x, f }] })\n  p= x\nmixin i({ list: [{ c, ...s }, z] })\n  p= s.d\nmixin k({ list: [{ c, ...s }, z] })\n  p= c\n${body('+g({ list: [{}, 1] })\n+h({ list: [{ e: 2 }] })\n+i({ list: [{ d: 3 }] })\n+k({ list: [{ c: 4 }] })\n')}`,
+				// The names of a module: `XBody`, the type of the props, a mixin inside a tag.
+				'__assets/_libs/component/x-body.pug': 'p xb\n',
+				'__assets/_libs/component/x.pug':
+					'mixin x1\n  p x1\ninclude /component/x-body.pug\np x\n',
+				'__assets/_libs/component/page-props.pug': 'p pp\n',
+				'__assets/_libs/mixin/f.pug': 'mixin o\n  div\n    mixin g\n      p g\n',
+				'__assets/htdocs/names.pug': body(
+					'include /component/x.pug\ninclude /component/page-props.pug\ninclude /mixin/f.pug\n+o\n+g\n',
+				),
+				// A mixin of the file is not called where it is defined.
+				'__assets/_libs/mixin/m.pug': 'mixin g\n  p inc\n',
+				'__assets/htdocs/deferred.pug': `include /mixin/m.pug\nmixin h\n  +g\nmixin g\n  p own\n${body('+h\n')}`,
+				'__assets/_libs/layouts/plain.pug': SLOT,
+				'__assets/htdocs/childown.pug': child(
+					'plain',
+					'include /mixin/m.pug\nmixin g\n  p own\nblock content\n  +g\n',
+				),
+				// Each name around a mixin of a layout ends with what declares it.
+				'__assets/_libs/layouts/loop.pug':
+					'html\n  body\n    each v in [1]\n      p= v\n    mixin g\n      p= v\n    block content\n',
+				'__assets/htdocs/around.pug': child('loop', 'block content\n  +g\n'),
+				// A mixin of a layout that itself extends one is exported for the page that calls it.
+				'__assets/_libs/layouts/base-layout.pug': SLOT,
+				'__assets/_libs/layouts/mid-layout.pug':
+					'extends /layouts/base-layout.pug\nmixin g(n)\n  p= n\nblock content\n  block inner\n',
+				'__assets/htdocs/mid.pug': child('mid-layout', "block inner\n  +g('a')\n"),
+				// A default that only runs: an object, one that reads the parameter before it,
+				// and one that runs before a parameter that is read.
+				'__assets/htdocs/object.pug': `mixin g(x = {k: 1, j: String(1)})\n  p y\n${body('+g\n')}`,
+				'__assets/htdocs/before.pug': `mixin g(a, b = l.push(a))\n  p y\n${body("- var l = ['s']\n+g('t')\np= l.join()\n")}`,
+				'__assets/htdocs/order.pug': `mixin g(a = l.push('1'), b = l.push('2'))\n  p= b\n${body("- var l = ['s']\n+g\np= l.join()\n")}`,
+				// The parameter of a mixin in an include hides the name of the if.
+				'__assets/_libs/mixin/n.pug': 'mixin own(q)\n  p= q\n+own(3)\n',
+				'__assets/htdocs/hidden.pug': body(
+					`if k\n  ${Q}  p= q\ninclude /mixin/n.pug\n+own(2)\n`,
+				),
+				// An array that a call does not give is not that of the caller.
+				'__assets/htdocs/arrays.pug': `mixin inner([a, b] = ['x', 'y'])\n  p= a\nmixin outer([c, d])\n  p= d\n  +inner\n${body("+outer(['p', 'q'])\n")}`,
+				// A parameter that a call does not give is not the value of the same name that the
+				// caller or the page has.
+				'__assets/htdocs/omitted.pug': `mixin heading(title)\n  p= title\nmixin inner(x = 'd')\n  p= x\nmixin card({ lead, sub = 's' })\n  p= lead\n  p= sub\nmixin typed(data, pages)\n  p= data\nmixin outer(x, lead)\n  +inner\n  +card({ sub: 't' })\n${body("- var item = { lead: 'L' }\n+outer('o', 'l')\n+heading\n+typed\n+card(item)\n")}`,
+				// The mixins of a file that extends a layout, and of its layout, where it is included.
+				'__assets/_libs/layouts/lib-layout.pug':
+					'mixin lg\n  p lg\ndiv\n  block content\n',
+				'__assets/_libs/component/e.pug':
+					'extends /layouts/lib-layout.pug\nmixin eg\n  p eg\nblock content\n  p c\n',
+				'__assets/htdocs/incext.pug': body('include /component/e.pug\n+eg\n+lg\n'),
+				// A mixin of a page that nothing calls writes nothing.
+				'__assets/htdocs/unused.pug': child(
+					'plain',
+					'mixin spare\n  p u\nblock content\n  p c\n',
+				),
+				// A name that changes is not a constant of the layout.
+				'__assets/_libs/layouts/changed.pug': `- var t = 'a'\n- t = 'b'\nhtml\n  body\n    mixin g\n      p= t\n    mixin h\n      p h\n    +g\n    block content\n`,
+				'__assets/htdocs/changed.pug': child('changed', 'block content\n  +h\n'),
+				'__assets/_libs/layouts/consts.pug':
+					"- const A = 'a'\n- const B = A + 'b'\nhtml\n  body\n    mixin g\n      p= B\n    block content\n",
+				'__assets/htdocs/consts.pug': child('consts', 'block content\n  +g\n'),
+			};
+
+			describe('the paths that only some inputs take', () => {
+				let output: string;
+				beforeAll(() => {
+					({ output } = convertProject('edge-pages', EDGE_PAGES));
+				}, 60_000);
+
+				test.each<[string, Record<string, unknown>, string]>([
+					['shadow', { k: true }, '<p>1</p><p>0</p>'],
+					['after', { k: true }, '<p>1</p><p>2</p>'],
+					['loop', { k: true }, '<p>1</p><p>2</p>'],
+					['refn', { k: false }, '<p>2</p>'],
+					['param', { k: true }, '<p>1</p><p>1</p>'],
+					['subject', { k: true }, '<p>v</p>'],
+					['effect', { k: true }, '<p>a</p><p>1</p>'],
+					['run', {}, '<p>y</p><p>a,x</p>'],
+					['rest', {}, '<p>d</p><p>2</p><p>3</p><p>4</p>'],
+					['names', {}, '<p>xb</p><p>x</p><p>pp</p><div></div><p>g</p>'],
+					['deferred', {}, '<p>own</p>'],
+					['childown', {}, '<p>own</p>'],
+					['around', { v: 'V' }, '<p>1</p><p>V</p>'],
+					['changed', {}, '<p>b</p><p>h</p>'],
+					['consts', {}, '<p>ab</p>'],
+					['mid', {}, '<p>a</p>'],
+					['object', {}, '<p>y</p>'],
+					['before', {}, '<p>y</p><p>s,t</p>'],
+					['order', {}, '<p>3</p><p>s,1,2</p>'],
+					['hidden', { k: true }, '<p>1</p><p>3</p><p>2</p>'],
+					['arrays', {}, '<p>q</p><p>x</p>'],
+					[
+						'omitted',
+						{ title: 'T', sub: 'S', x: 'X' },
+						'<p>d</p><p></p><p>t</p><p></p><p></p><p>L</p><p>s</p>',
+					],
+					['incext', {}, '<div><p>c</p></div><p>eg</p><p>lg</p>'],
+					['unused', {}, '<p>c</p>'],
+				])('renders %s as Pug does with %o', (name, props, html) => {
+					expect(load(output, name)(props)).toBe(`<html><body>${html}</body></html>`);
+				});
+
+				test('passes the type check of the strictest configuration', () => {
+					expect(typeErrorsOf(output)).toBe('');
+				}, 120_000);
+			});
+
+			const IF_Q = `if k\n  ${Q}`;
+			const outOfIf = (name: string) =>
+				`${name} is declared inside an if, a case or a tag and read outside of it`;
+			// A page, and the file that a message names.
+			const page = (code: string, files: Record<string, string> = {}) => ({
+				...files,
+				'__assets/htdocs/index.pug': code,
+			});
+			// A page that extends a layout with this body, and writes this block.
+			const ofLayout = (
+				layout: string,
+				block: string,
+				files: Record<string, string> = {},
+			) =>
+				page(child('base', block), {
+					...files,
+					'__assets/_libs/layouts/base.pug': layout,
+				});
+			const IN_BODY = (code: string) =>
+				`html\n  body\n    block content\n${code.replaceAll(/^(?=.)/gm, '    ')}`;
+			const DECLARES = (code: string) => `block content\n  ${code}\n`;
+			const readsBlock = (name: string) =>
+				`the layout reads ${name}, which a block of the page declares`;
+			const cannotPass = (name: string) => `reads ${name}, which the layout`;
+
+			test.each<[string, Record<string, string>, string]>([
+				['q += after an if', page(body(`${IF_Q}- q += 1\np x\n`)), outOfIf('q')],
+				[
+					'a var of an if over an outer one',
+					page('- var q = 0\n' + body(`${IF_Q}  p= q\np= q\n`)),
+					outOfIf('q'),
+				],
+				[
+					'a declaration that reads',
+					page(body(`${IF_Q}- var r = q\np= r\n`)),
+					outOfIf('q'),
+				],
+				[
+					'a statement that reads',
+					page(body(`${IF_Q}- for (const v of [q]) {}\np x\n`)),
+					outOfIf('q'),
+				],
+				[
+					'a function of an if',
+					page(body('if k\n  - function f() { return 1 }\n  p= f()\np= f()\n')),
+					outOfIf('f'),
+				],
+				[
+					'the loop is left',
+					page(body(`${IF_Q}each q in [2]\n  p= q\np= q\n`)),
+					outOfIf('q'),
+				],
+				[
+					'an include of an include reads',
+					page(body(`${IF_Q}include /component/a.pug\n`), {
+						'__assets/_libs/component/a.pug': 'include /component/b.pug\n',
+						'__assets/_libs/component/b.pug': 'p= q\n',
+					}),
+					outOfIf('q'),
+				],
+				[
+					'a mixin of a mixin reads',
+					page(`mixin g\n  +h\nmixin h\n  p= q\n${body(`${IF_Q}+g\n`)}`),
+					outOfIf('q'),
+				],
+				[
+					'a mixin called inside of an include reads',
+					page(body(`${IF_Q}include /mixin/h.pug\n`), {
+						'__assets/_libs/mixin/h.pug': 'mixin h\n  p= q\n+h\n',
+					}),
+					outOfIf('q'),
+				],
+				[
+					'a mixin of an included file that extends reads a name of the file',
+					page(body('include /component/e.pug\n+g\n'), {
+						'__assets/_libs/layouts/base.pug': SLOT,
+						'__assets/_libs/component/e.pug':
+							"extends /layouts/base.pug\n- var t = 'x'\nmixin g\n  p= t\nblock content\n  p c\n",
+					}),
+					'reads t, which its file declares',
+				],
+				[
+					'a mixin of the layout of an included file reads a name of the layout',
+					page(body('include /component/e.pug\n+g\n'), {
+						'__assets/_libs/layouts/base.pug': `- var t = x\nmixin g\n  p= t\n${SLOT}`,
+						'__assets/_libs/component/e.pug':
+							'extends /layouts/base.pug\nblock content\n  p c\n',
+					}),
+					cannotPass('t'),
+				],
+				[
+					'a test of the layout',
+					ofLayout(IN_BODY('if t\n  p y\n'), DECLARES('- var t = 1')),
+					readsBlock('t'),
+				],
+				[
+					'an argument of the layout',
+					ofLayout(`mixin m(a)\n  p= a\n${IN_BODY('+m(t)\n')}`, DECLARES('- var t = 1')),
+					readsBlock('t'),
+				],
+				[
+					'an attribute of the layout',
+					ofLayout(IN_BODY('div(class=t)\n'), DECLARES('- var t = 1')),
+					readsBlock('t'),
+				],
+				[
+					'an attribute around a block',
+					ofLayout(IN_BODY('div(class=t)\n  block other\n'), DECLARES('- var t = 1')),
+					readsBlock('t'),
+				],
+				[
+					'a statement of the layout',
+					ofLayout(IN_BODY('- if (t) {}\n'), DECLARES('- var t = 1')),
+					readsBlock('t'),
+				],
+				[
+					'an assignment of the block',
+					ofLayout(IN_BODY('p= t\n'), DECLARES('- t = 1')),
+					readsBlock('t'),
+				],
+				[
+					'a function of the block',
+					ofLayout(IN_BODY('p= f()\n'), DECLARES('- function f() { return 1 }')),
+					readsBlock('f'),
+				],
+				[
+					'a layout between',
+					ofLayout(
+						'extends /layouts/root.pug\nblock side\n  p= t\n',
+						'block content\n  - var t = 1\n  p x\n',
+						{
+							'__assets/_libs/layouts/root.pug':
+								'html\n  body\n    block content\n    block side\n      p d\n',
+						},
+					),
+					readsBlock('t'),
+				],
+				[
+					'a file that a block includes',
+					ofLayout(IN_BODY('p= t\n'), DECLARES('include /component/v.pug'), {
+						'__assets/_libs/component/v.pug': '- var t = 1\np= t\n',
+					}),
+					readsBlock('t'),
+				],
+				[
+					'a name changes with ++',
+					ofLayout(`- var t = 0\n- t++\nmixin a\n  p= t\n${SLOT}`, DECLARES('+a')),
+					cannotPass('t'),
+				],
+				[
+					'a name is declared again',
+					ofLayout(
+						`- var t = 'a'\n- var t = 'b'\nmixin a\n  p= t\n${SLOT}`,
+						DECLARES('+a'),
+					),
+					cannotPass('t'),
+				],
+				[
+					'a property is assigned',
+					ofLayout(
+						`- var t = { a: 1 }\n- t.a = 2\nmixin a\n  p= t.a\n${SLOT}`,
+						DECLARES('+a'),
+					),
+					cannotPass('t'),
+				],
+				[
+					'a property is deleted',
+					ofLayout(
+						`- var t = { a: 1 }\n- delete t.a\nmixin a\n  p= t.a\n${SLOT}`,
+						DECLARES('+a'),
+					),
+					cannotPass('t'),
+				],
+				[
+					'what a mixin renders reads',
+					ofLayout(
+						`- var t = x\nmixin a\n  +b\nmixin b\n  p= t\n${SLOT}`,
+						DECLARES('+a'),
+					),
+					cannotPass('t'),
+				],
+				[
+					'the layout of the layout declares',
+					ofLayout('extends /layouts/root.pug\n', DECLARES('+a'), {
+						'__assets/_libs/layouts/root.pug': `- var t = x\nmixin a\n  p= t\n${SLOT}`,
+					}),
+					cannotPass('t'),
+				],
+				[
+					'a file that the layout includes declares',
+					ofLayout(
+						`include /component/v.pug\nhtml\n  body\n    mixin g\n      p= t\n    block content\n`,
+						DECLARES('+g'),
+						{ '__assets/_libs/component/v.pug': '- var t = 1\n' },
+					),
+					cannotPass('t'),
+				],
+				[
+					'a mixin around declares',
+					ofLayout(
+						`mixin o\n  - var v = 1\n  mixin g\n    p= v\n${SLOT}`,
+						DECLARES('+g'),
+					),
+					cannotPass('v'),
+				],
+				[
+					'a variable hides a mixin that is imported',
+					page(body("include /mixin/n.pug\neach Item in ['a']\n  +item\n"), {
+						'__assets/_libs/mixin/n.pug': 'mixin item\n  p i\n',
+					}),
+					'the variable Item takes the name of a component',
+				],
+				[
+					'an include of an include has the name of an own mixin',
+					page(`mixin g\n  p own\ninclude /mixin/a.pug\n${body('+g\n')}`, {
+						'__assets/_libs/mixin/a.pug': 'include /mixin/m.pug\n',
+						'__assets/_libs/mixin/m.pug': 'mixin g\n  p inc\n',
+					}),
+					'the mixin g is defined before an include that has one of the same name',
+				],
+				[
+					'a default writes a variable',
+					page(`mixin g(a = n++)\n  p x\n${body('- var n = 0\n+g\np= n\n')}`),
+					'the default of a parameter assigns to n',
+				],
+				[
+					'a default of a pattern runs and nothing reads it',
+					page(`mixin g({ a = String(1) })\n  p y\n${body('+g({})\n')}`),
+					'nothing reads a, and the default of the pattern may do something',
+				],
+				[
+					'a block comment has an interpolation',
+					page(body('//\n  #{v}\n')),
+					'a `//` comment has interpolation in its block',
+				],
+				[
+					'a mixin of a page that extends takes its name',
+					ofLayout(SLOT, 'mixin index\n  p i\nblock content\n  +index\n'),
+					'the mixin index takes the name of a component of the file (Index)',
+				],
+			])('fails the run when %s', (name, files, message) => {
+				const { status, said } = failedRun(
+					`edge-stop-${name.replaceAll(/\W+/g, '-')}`,
+					files,
+				);
+				expect(status).toBe(1);
+				const reported = said
+					.split('\n')
+					.find((line) => line.startsWith('not converted: __assets/htdocs/index.pug: '));
+				expect(reported).toContain(message);
+			});
+
+			test('fails every page of a layout that was not converted', () => {
+				const { status, said } = failedRun('layout-failed', {
+					'__assets/_libs/layouts/base.pug': `while x\n  p\n${SLOT}`,
+					'__assets/htdocs/a.pug': child('base', 'block content\n  p a\n'),
+					'__assets/htdocs/b.pug': child('base', 'block content\n  p b\n'),
+				});
+				expect(status).toBe(1);
+				for (const name of ['a', 'b']) {
+					expect(said).toContain(
+						`not converted: __assets/htdocs/${name}.pug: unsupported pug node While`,
+					);
+				}
+			});
+
+			test('does not write a file whose second pass fails', () => {
+				const { status } = failedRun('second-pass-failed', {
+					'__assets/_libs/mixin/m.pug': 'mixin g\n  p x\nmixin g-pre\n  p y\n',
+					'__assets/htdocs/index.pug': body('include /mixin/m.pug\npre\n  +g\n'),
+				});
+				expect(status).toBe(1);
+				expect(
+					existsSync(
+						path.join(root, 'second-pass-failed-out/__assets/_libs/mixin/m.tsx'),
+					),
+				).toBe(false);
+			});
+
+			test('does not warn of the code of a page as that of a file of mixins', () => {
+				const { said } = convertProject('page-constants', {
+					'__assets/htdocs/index.pug': `- var t = title || 'x'\n${body('mixin g\n  p= t\n+g\n')}`,
+				});
+				expect(said).not.toContain('file of mixins');
+			});
+
+			test('writes the code of a default of block vars that only runs', () => {
+				const { output, said } = convertProject('vars-effect', {
+					'__assets/_libs/layouts/base.pug': `block vars\n  - var T = String(1)\n${SLOT}`,
+					'__assets/htdocs/index.pug': child('base', 'block content\n  p x\n'),
+				});
+				const layout = readFileSync(
+					path.join(output, '__assets/_libs/layouts/base.tsx'),
+					'utf8',
+				);
+				expect(layout).toContain('String(1)');
+				expect(said).toContain('nothing reads T, and its code may do something');
+			});
+
+			test('breaks the line before the end of a block comment with --pretty', () => {
+				const { output } = convertProject(
+					'comment-pretty',
+					{ '__assets/htdocs/index.pug': body('//\n  blk\n') },
+					['--pretty'],
+				);
+				const page = readFileSync(path.join(output, '__assets/htdocs/index.tsx'), 'utf8');
+				expect(page).toContain(String.raw`<!--blk\n-->`);
+			});
+
+			test('does not export a mixin inside a tag of a layout that no page calls', () => {
+				const { output } = convertProject('layout-inner-uncalled', {
+					'__assets/_libs/layouts/inner.pug':
+						"html\n  body\n    mixin g(n)\n      p= n\n    +g('z')\n    block content\n",
+					'__assets/htdocs/index.pug': child('inner', 'block content\n  p x\n'),
+				});
+				const layout = readFileSync(
+					path.join(output, '__assets/_libs/layouts/inner.tsx'),
+					'utf8',
+				);
+				expect(layout).toContain('function G(');
+				expect(layout).not.toContain('export function G(');
+			});
+
+			test.each([
+				[
+					'a page defines a mixin of the layout again',
+					{
+						'__assets/_libs/layouts/base.pug': `mixin g(n)\n  p parent\n${SLOT}`,
+						'__assets/htdocs/index.pug': child('base', `mixin g(n)\n  p child\n${CALL}`),
+					},
+					'the mixin g is defined in __assets/htdocs/index.pug and in __assets/_libs/layouts/base.pug (Pug uses the one of the layout): write it by hand',
+				],
+				[
+					'a page includes another mixin of the same name as one of the layout',
+					{
+						'__assets/_libs/mixin/m.pug': 'mixin g(n)\n  p inc\n',
+						'__assets/_libs/layouts/base.pug': G + SLOT,
+						'__assets/htdocs/index.pug': child('base', `include /mixin/m.pug\n${CALL}`),
+					},
+					'the mixin g is defined in __assets/_libs/mixin/m.pug and in __assets/_libs/layouts/base.pug (Pug uses the one of the layout): write it by hand',
+				],
+				[
+					'the layout reads a value that only the page gives',
+					{
+						'__assets/_libs/layouts/base.pug': `- const T = k + 't'\nmixin g(n)\n  p= n + T\n${SLOT}`,
+						'__assets/htdocs/index.pug': child('base', CALL),
+					},
+					'the mixin g of __assets/_libs/layouts/base.pug reads T, which the layout or a file that it includes declares and a page that extends it cannot pass: write it by hand',
+				],
+				[
+					'the layout reads a default of block vars that the page does not give',
+					{
+						'__assets/_libs/layouts/base.pug': `block vars\n  - var T = 'base'\nmixin g(n)\n  p= n + T\n${SLOT}`,
+						'__assets/htdocs/index.pug': child('base', CALL),
+					},
+					'the mixin g of __assets/_libs/layouts/base.pug reads T, which the layout or a file that it includes declares and a page that extends it cannot pass: write it by hand',
+				],
+				[
+					'the page declares a constant of the layout again',
+					{
+						'__assets/_libs/layouts/base.pug': `- var T = 't'\nmixin g(n)\n  p= n + T\n${SLOT}`,
+						'__assets/htdocs/index.pug': child(
+							'base',
+							"block content\n  - var T = 'c'\n  +g('a')\n",
+						),
+					},
+					'the mixin g of __assets/_libs/layouts/base.pug reads T, which the page declares again (Pug reads the value of the page): write it by hand',
+				],
+				[
+					'a loop around the call declares a name that the mixin of the layout reads',
+					{
+						'__assets/_libs/layouts/base.pug': `mixin g\n  p= item\n${SLOT}`,
+						'__assets/htdocs/index.pug': child(
+							'base',
+							'block content\n  each item in [1]\n    +g\n',
+						),
+					},
+					'the mixin g of __assets/_libs/layouts/base.pug reads item, which a loop around the call declares too (Pug reads the one where the mixin is defined): write it by hand',
+				],
+				[
+					'a mixin inside a loop of the layout reads the variable of the loop',
+					{
+						'__assets/_libs/layouts/base.pug':
+							'html\n  body\n    each v in [1]\n      mixin g\n        p= v\n    block content\n',
+						'__assets/htdocs/index.pug': child('base', 'block content\n  +g\n'),
+					},
+					'the mixin g of __assets/_libs/layouts/base.pug reads v, which the layout or a file that it includes declares and a page that extends it cannot pass: write it by hand',
+				],
+			])('fails the run when %s', (name, files, message) => {
+				const { status, said } = failedRun(
+					`layout-stop-${name.replaceAll(/\W+/g, '-')}`,
+					files,
+				);
+				expect(status).toBe(1);
+				expect(said).toContain(`not converted: __assets/htdocs/index.pug: ${message}`);
+			});
+
+			test('fails the run when a layout calls a mixin of the page that extends it', () => {
+				const { status, said } = failedRun('layout-calls-page', {
+					'__assets/_libs/layouts/base.pug': 'html\n  body\n    +h\n    block content\n',
+					'__assets/htdocs/index.pug': child(
+						'base',
+						'mixin h\n  p h\nblock content\n  p x\n',
+					),
+				});
+				expect(status).toBe(1);
+				expect(said).toContain(
+					'not converted: __assets/htdocs/index.pug: +h is called in',
+				);
+			});
+
+			test('fails each file that includes a file that could not be converted, and writes no import of it', () => {
+				const page = 'html\n  body\n    include /foo.pug\n';
+				const { status, said } = failedRun('failed-include', {
+					'__assets/_libs/foo.pug': 'div\n  p ok\n  include ./missing.pug\n',
+					'__assets/htdocs/index.pug': page,
+					'__assets/htdocs/z.pug': page,
+				});
+				expect(status).toBe(1);
+				expect(said).toContain('not converted: __assets/_libs/foo.pug: ENOENT');
+				expect(said).toContain('not converted: __assets/htdocs/index.pug: ENOENT');
+				expect(said).toContain('not converted: __assets/htdocs/z.pug: ENOENT');
+				const output = path.join(root, 'failed-include-out');
+				expect(existsSync(path.join(output, '__assets/htdocs/index.tsx'))).toBe(false);
+				expect(existsSync(path.join(output, '__assets/htdocs/z.tsx'))).toBe(false);
 			});
 		});
 	},

@@ -20,6 +20,7 @@ import { committedVersion, importGenerator } from './generated-file.test-util.js
 import {
 	blockText,
 	booleanCondition,
+	hiddenComponent,
 	isIdentifierUsed,
 	jsxDeclarations,
 	literalKeys,
@@ -873,5 +874,19 @@ describe('the table of React prop names', () => {
 		expect(render([['a', 'b']], '9.9.9').split('\n')[1]).toBe(
 			'// Source: the possibleStandardNames of react-dom 9.9.9 (cjs/react-dom-server.node.development.js).',
 		);
+	});
+});
+
+describe('hiddenComponent', () => {
+	test.each([
+		['function Item() {} const f = (Item) => <Item />;', 'Item'],
+		["import Item from './x'; const f = ([Item]) => <Item />;", 'Item'],
+		["import { Item } from './x'; const Item = 1; const f = () => <Item />;", 'Item'],
+		// A variable that only names an element hides nothing.
+		['const f = (name) => { const DynTag = name; return <DynTag />; };', undefined],
+		// What another function binds is not seen.
+		['function Item() {} const f = (Item) => Item; const g = () => <Item />;', undefined],
+	])('%s -> %s', (code, name) => {
+		expect(hiddenComponent(code)).toBe(name);
 	});
 });

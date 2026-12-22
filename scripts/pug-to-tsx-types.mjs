@@ -39,6 +39,91 @@ export function isIdentifierUsed(code, name) {
 }
 
 /**
+ * A component that a variable of the output hides: a tag that names a component which the
+ * module declares or imports, where a variable or a parameter of the same name is seen, is
+ * the variable to the code. A variable that only names an element (`const DynTag = ...`)
+ * hides nothing.
+ * @param {string} code - A module of TSX
+ * @returns {string | undefined} The name, if there is one
+ * @example
+ * hiddenComponent('function Item() {} const f = (Item) => <Item />;'); // 'Item'
+ * hiddenComponent('const f = (name) => { const DynTag = name; return <DynTag />; };'); // undefined
+ */
+export function hiddenComponent(code) {
+	const file = ts.createSourceFile(
+		'c.tsx',
+		code,
+		ts.ScriptTarget.Latest,
+		true,
+		ts.ScriptKind.TSX,
+	);
+	/** @type {Set<string>[]} */
+	const scopes = [];
+	/** @type {string | undefined} */
+	let hidden;
+	/**
+	 * The names that the variables of a function (or of the module) bind.
+	 * @param {ts.Node} root
+	 */
+	const bound = (root) => {
+		/** @type {Set<string>} */
+		const names = new Set();
+		/** @param {ts.Node} node */
+		const collect = (node) => {
+			if (ts.isFunctionLike(node)) return;
+			if (
+				(ts.isVariableDeclaration(node) || ts.isBindingElement(node)) &&
+				ts.isIdentifier(node.name)
+			) {
+				names.add(node.name.text);
+			}
+			ts.forEachChild(node, collect);
+		};
+		if (ts.isFunctionLike(root)) {
+			for (const parameter of root.parameters) {
+				if (ts.isIdentifier(parameter.name)) names.add(parameter.name.text);
+				else collect(parameter.name);
+			}
+			if ('body' in root && root.body) collect(root.body);
+		} else {
+			ts.forEachChild(root, collect);
+		}
+		return names;
+	};
+	/** @param {ts.Node} node */
+	const visit = (node) => {
+		const isScope = ts.isSourceFile(node) || ts.isFunctionLike(node);
+		if (isScope) scopes.push(bound(node));
+		if (
+			(ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+			ts.isIdentifier(node.tagName)
+		) {
+			const name = node.tagName.text;
+			if (components.has(name) && scopes.some((names) => names.has(name))) {
+				hidden ??= name;
+			}
+		}
+		ts.forEachChild(node, visit);
+		if (isScope) scopes.pop();
+	};
+	/** @type {Set<string>} */
+	const components = new Set();
+	for (const statement of file.statements) {
+		if (ts.isFunctionDeclaration(statement) && statement.name) {
+			components.add(statement.name.text);
+		} else if (ts.isImportDeclaration(statement) && statement.importClause) {
+			const { name, namedBindings } = statement.importClause;
+			if (name) components.add(name.text);
+			if (namedBindings && ts.isNamedImports(namedBindings)) {
+				for (const element of namedBindings.elements) components.add(element.name.text);
+			}
+		}
+	}
+	visit(file);
+	return hidden;
+}
+
+/**
  * Whether an identifier is a read of a variable: not a name it declares, the name of a
  * property or an attribute, a type, or a label.
  * @param {ts.Identifier} node
