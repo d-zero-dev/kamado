@@ -109,10 +109,12 @@ const UI_DIR = path.dirname(fileURLToPath(import.meta.url));
  * URL, and by its button): files changed by other means appear then, and an edit of a file
  * that changed since it was read is refused rather than written over.
  *
- * On SIGINT and SIGTERM the server stops, the editor is released and the process exits
- * (`start()` of the dev server does the same). Unlike `start()`, a second signal while the
+ * On SIGINT, SIGTERM and SIGHUP (the terminal was closed) the server stops, the script of a sync
+ * is stopped with what it started, the editor is released and the process exits (`start()` of the
+ * dev server stops and exits on SIGINT and SIGTERM). Unlike `start()`, a second signal while the
  * first is still waiting for connections to end releases the editor at once and exits with
- * 1, so that the plan cache is written even when a browser tab keeps its connection open.
+ * 1, so that the plan cache is written even when a browser tab keeps its connection open. A
+ * SIGHUP while already stopping is ignored: a closed terminal can say it twice.
  * @param configPath - Absolute path of `kamado.config.jsonc`
  * @param options - Port, browser and cache options
  * @returns Resolves when the server listens
@@ -273,10 +275,14 @@ export async function ui(
 	);
 
 	let stopping = false;
-	const shutdown = () => {
+	const shutdown = (signal: NodeJS.Signals) => {
 		// What a sync started runs in a process of its own, and must not outlive the editor.
 		sync?.close();
 		if (stopping) {
+			if (signal === 'SIGHUP') {
+				// A closed terminal can say it twice (zsh does, to its jobs): not a second request.
+				return;
+			}
 			// A second signal: the first is waiting on connections that do not end. The
 			// plan cache is still written before the process goes.
 			release();
@@ -294,6 +300,7 @@ export async function ui(
 	};
 	process.on('SIGINT', shutdown);
 	process.on('SIGTERM', shutdown);
+	process.on('SIGHUP', shutdown);
 
 	if (open) {
 		openBrowser(url);
@@ -304,6 +311,7 @@ export async function ui(
 		close: async () => {
 			process.off('SIGINT', shutdown);
 			process.off('SIGTERM', shutdown);
+			process.off('SIGHUP', shutdown);
 			sync?.close();
 			await closeServers();
 			release();

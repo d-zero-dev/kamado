@@ -700,3 +700,128 @@ describe('syncCommand', () => {
 });
 
 const listenersBefore = process.listenerCount('SIGINT');
+
+/**
+ * The listeners of a signal that were added since `before` was taken, called as the signal would
+ * call them. The signal itself is not raised: the test runner listens for some of them too.
+ * @param signal - The signal
+ * @param before - The listeners there were before the command ran
+ */
+function raise(signal: NodeJS.Signals, before: readonly NodeJS.SignalsListener[]): void {
+	const added = process
+		.listeners(signal)
+		.filter((listener) => !before.includes(listener));
+	for (const listener of added) {
+		listener(signal);
+	}
+}
+
+describe('a signal that ends a command', () => {
+	test.each([
+		['SIGTERM', 143],
+		['SIGHUP', 129],
+	] as const)(
+		'%s while the script runs cancels it, and the code is %i',
+		async (signal, code) => {
+			const before = process.listeners(signal);
+			const cancel = vi.fn();
+			const { ctx, out } = context({
+				run: vi.fn<Run>(async (_c, _t, options: SyncRun) => {
+					options.onRun?.({ done: new Promise(() => {}), cancel } as never);
+					raise(signal, before);
+					throw new SyncError('cancelled', 'the sync was cancelled');
+				}),
+			});
+			expect(await syncCommand(['import'], {}, ctx)).toBe(code);
+			expect(cancel).toHaveBeenCalled();
+			expect(out.join('')).toContain('Cancelled.');
+			// the listener is taken off again
+			expect(process.listeners(signal)).toEqual(before);
+		},
+	);
+
+	test.each([
+		['SIGTERM', 143],
+		['SIGHUP', 129],
+	] as const)(
+		'%s while an export writes says that what is outside may be half written, and the code is %i',
+		async (signal, code) => {
+			const before = process.listeners(signal);
+			const { ctx, out } = context({
+				run: vi.fn<Run>(async (_c, _t, options: SyncRun) => {
+					options.onRun?.({ done: new Promise(() => {}), cancel: vi.fn() } as never);
+					raise(signal, before);
+					throw new SyncError(
+						'cancelled',
+						'the sync was cancelled while the script wrote',
+						{ phase: 'write' },
+					);
+				}),
+			});
+			expect(await syncCommand(['export'], {}, ctx)).toBe(code);
+			expect(out.join('')).toContain('may be half written');
+		},
+	);
+
+	test('a signal at the question ends the question, and nothing is applied', async () => {
+		const before = process.listeners('SIGTERM');
+		let end: ((error: Error) => void) | undefined;
+		const { ctx, out } = context({
+			// A question that nobody answers: only `onStop` ends it.
+			ask: vi.fn(
+				() =>
+					new Promise<string>((_resolve, reject) => {
+						end = reject;
+						raise('SIGTERM', before);
+					}),
+			),
+			onStop: () => end?.(new Error('aborted')),
+		});
+		expect(await syncCommand(['import'], {}, ctx)).toBe(143);
+		expect(out.join('')).toContain('Cancelled.');
+		expect(out.join('')).not.toContain('Applied');
+	});
+
+	test('a signal before the question means that nothing is asked', async () => {
+		const before = process.listeners('SIGTERM');
+		const ask = vi.fn(async () => 'y');
+		const { ctx } = context({
+			ask,
+			run: vi.fn<Run>(async (_c, _t, options) => {
+				raise('SIGTERM', before);
+				await options.confirm!(summary());
+				return { kind: 'applied', direction: 'import', summary: summary(), count: 1 };
+			}),
+		});
+		expect(await syncCommand(['import'], {}, ctx)).toBe(143);
+		expect(ask).not.toHaveBeenCalled();
+	});
+
+	test.each([
+		['nochange', 143],
+		['declined', 143],
+	] as const)(
+		'after the script returned, a sync that ended in %s has the code of the signal',
+		async (kind, code) => {
+			const before = process.listeners('SIGTERM');
+			const { ctx } = context({
+				run: vi.fn<Run>(async () => {
+					raise('SIGTERM', before);
+					return { kind, direction: 'import', summary: summary() };
+				}),
+			});
+			expect(await syncCommand(['import'], {}, ctx)).toBe(code);
+		},
+	);
+
+	test('a signal that comes when the changes were applied does not say that they were not', async () => {
+		const before = process.listeners('SIGTERM');
+		const { ctx } = context({
+			run: vi.fn<Run>(async () => {
+				raise('SIGTERM', before);
+				return { kind: 'applied', direction: 'import', summary: summary(), count: 1 };
+			}),
+		});
+		expect(await syncCommand(['import'], {}, ctx)).toBe(0);
+	});
+});

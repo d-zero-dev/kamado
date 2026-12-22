@@ -142,3 +142,66 @@ describe('ui', () => {
 		expect(core.uiClose).not.toHaveBeenCalled();
 	});
 });
+
+describe('ui and a hangup', () => {
+	test('a terminal that is closed (SIGHUP) stops the editor as SIGTERM does, and close takes the listener off', async () => {
+		const before = process.listeners('SIGHUP');
+		const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		try {
+			const { editor } = await start();
+			const added = process
+				.listeners('SIGHUP')
+				.filter((listener) => !before.includes(listener));
+			expect(added).toHaveLength(1);
+			// The signal is not raised: the test runner listens for it too.
+			added[0]!('SIGHUP');
+			await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+			expect(core.uiClose).toHaveBeenCalledTimes(1);
+			await editor.close();
+			expect(process.listeners('SIGHUP')).toEqual(before);
+		} finally {
+			exit.mockRestore();
+		}
+	});
+
+	test('the same hangup said again does not cut the shutdown short', async () => {
+		const before = process.listeners('SIGHUP');
+		const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		try {
+			const { editor } = await start();
+			const added = process
+				.listeners('SIGHUP')
+				.find((listener) => !before.includes(listener))!;
+			added('SIGHUP');
+			added('SIGHUP');
+			await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+			expect(exit).not.toHaveBeenCalledWith(1);
+			await editor.close();
+		} finally {
+			exit.mockRestore();
+		}
+	});
+
+	test('a SIGTERM after a hangup is a second request, which exits 1 at once', async () => {
+		const hangups = process.listeners('SIGHUP');
+		const terms = process.listeners('SIGTERM');
+		const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		try {
+			const { editor } = await start();
+			const hangup = process
+				.listeners('SIGHUP')
+				.find((listener) => !hangups.includes(listener))!;
+			const term = process
+				.listeners('SIGTERM')
+				.find((listener) => !terms.includes(listener))!;
+			hangup('SIGHUP');
+			term('SIGTERM');
+			expect(exit).toHaveBeenNthCalledWith(1, 1);
+			// The stand-in for `exit` lets the first shutdown go on: it is waited for.
+			await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+			await editor.close();
+		} finally {
+			exit.mockRestore();
+		}
+	});
+});
