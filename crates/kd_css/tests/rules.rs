@@ -1155,7 +1155,7 @@ fn selectors() {
 			"a  .b{x:1}a:hover,a:focus{x:2}html>/**/body{x:3}",
 			"a .b{x:1}a:focus,a:hover{x:2}html>body{x:3}",
 		),
-		("a\n\tb{x:1}", "a\n\tb{x:1}"),
+		("a\n\tb{x:1}", "a b{x:1}"),
 	]);
 }
 
@@ -1365,4 +1365,12 @@ fn values_cssnano_rewrites_and_kd_css_keeps() {
 			"a{-webkit-animation-name:red}",
 		),
 	]);
+}
+
+#[test]
+fn names_of_view_transition_groups() {
+	common::check_all(&[(
+		"a{view-transition-group:RED}",
+		"a{view-transition-group:red}",
+	)]);
 }
