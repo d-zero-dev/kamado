@@ -158,4 +158,47 @@ describe('buildScripts', () => {
 
 		await expect(buildScripts(request(['bad.ts']))).rejects.toThrow(/Could not resolve/);
 	});
+
+	// A warning quotes names and lines of the site's files, which must not drive the terminal.
+	test('the control characters of a warning of esbuild are spelled out', async () => {
+		const escape = String.fromCodePoint(27);
+		await writeFile(
+			path.join(root, 'src', 'w.ts'),
+			`console.log(typeof process == 'null'); /* ${escape}[2J */\n`,
+		);
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+		await buildScripts(request(['w.ts']));
+
+		const said = warn.mock.calls.map((call) => String(call[0])).join('\n');
+		expect(said).toContain('/* \\x1B[2J */');
+		expect(said).not.toContain(escape);
+		warn.mockRestore();
+	});
+
+	// A directory above the project is not in what esbuild reports, so only the warning has it.
+	test('the control characters of the path of what is not written are spelled out', async () => {
+		const project = path.join(root, `d${String.fromCodePoint(27)}`);
+		await mkdir(path.join(project, 'src'), { recursive: true });
+		await writeFile(path.join(project, 'src', 'a.css'), 'a { color: red }\n');
+		await writeFile(path.join(project, 'src', 'page.ts'), "import './a.css';\n");
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+		await buildScripts({
+			root: project,
+			options: OPTIONS,
+			entries: [
+				{
+					id: 0,
+					input: path.join(project, 'src', 'page.ts'),
+					output: path.join(project, 'out', 'page.js'),
+				},
+			],
+		});
+
+		expect(warn).toHaveBeenCalledExactlyOnceWith(
+			expect.stringMatching(/d\\x1B\/src\/page\.ts: not written .*page\.css/),
+		);
+		warn.mockRestore();
+	});
 });

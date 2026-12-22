@@ -14,6 +14,7 @@ import { native } from '../native.js';
 import { close as closeServer, listen, listenAddresses } from '../server/listen.js';
 import { openBrowser } from '../server/start.js';
 import { createSyncController, type SyncController } from '../sync/controller.js';
+import { showControlsByLine } from '../sync/terminal.js';
 
 import { createUiApp } from './app.js';
 import { cachedReadGit } from './git.js';
@@ -144,7 +145,7 @@ export async function ui(
 		released = true;
 		const { warning } = JSON.parse(core.uiClose(handle)) as { warning: string | null };
 		if (warning !== null) {
-			write(`${warning}\n`);
+			write(`${showControlsByLine(warning)}\n`);
 		}
 	};
 
@@ -202,7 +203,7 @@ export async function ui(
 		if (settingsWarning !== null) {
 			// The terminal is the owner's: the file is named in full here, and by its name only
 			// on the screen.
-			write(`warning: ${settingsWarning} (${settingsFile})\n`);
+			write(`${showControlsByLine(`warning: ${settingsWarning} (${settingsFile})`)}\n`);
 		}
 		const roots = {
 			rootDir: path.dirname(configPath),
@@ -285,7 +286,8 @@ export async function ui(
 		stopping = true;
 		void closeServers()
 			.catch((error: unknown) => {
-				write(`${error instanceof Error ? error.message : String(error)}\n`);
+				const message = error instanceof Error ? error.message : String(error);
+				write(`${showControlsByLine(message)}\n`);
 			})
 			.then(() => {
 				release();

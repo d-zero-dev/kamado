@@ -8,6 +8,8 @@ import type { Context, Hono } from 'hono';
 
 import { styleText } from 'node:util';
 
+import { showControlsByLine } from '../sync/terminal.js';
+
 /** A proxy rule as the config gives it. */
 export interface ProxyRule {
 	/** The server to forward to. */
@@ -152,7 +154,10 @@ export function setProxyRoutes(
 				const message = error instanceof Error ? error.message : 'Unknown proxy error';
 				// oxlint-disable-next-line no-console -- the error of a proxied request is for the terminal of the dev server, and the browser gets a 502
 				console.error(
-					styleText('red', `  Proxy error [${prefix} → ${rule.target}]: ${message}`),
+					styleText(
+						'red',
+						showControlsByLine(`  Proxy error [${prefix} → ${rule.target}]: ${message}`),
+					),
 				);
 				return ctx.text('Proxy error', 502);
 			}
