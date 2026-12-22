@@ -268,7 +268,7 @@ pub struct UiKey {
 }
 
 /// Where a key that a real page does not have yet is written when `kamado ui` or `kamado sync`
-/// sets it (RFC section 14.2, "書く場所（出所）").
+/// sets it (RFC section 14.2, "書き込み先（定義元）").
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NewKeyOrigin {
 	/// The page file: the front matter of an HTML page, the `meta` of a module.

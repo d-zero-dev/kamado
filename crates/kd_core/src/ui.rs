@@ -3160,7 +3160,7 @@ impl Ui {
 			KeyChange::Delete(_) => fail("invalid", format!("the page has no key {key:?}")),
 			KeyChange::Set(..) if self.plan.pages[i].is_virtual => Ok(Origin::Overrides),
 			// A real page that does not have the key: where the config says a new key goes
-			// (RFC §14.2, "書く場所（出所）"). The config has `pages.overrides` when it says
+			// (RFC §14.2, "書き込み先（定義元）"). The config has `pages.overrides` when it says
 			// `overrides`, so the handle has the file.
 			KeyChange::Set(..)
 				if self.new_key_origin(key) == kd_config::NewKeyOrigin::Overrides =>
