@@ -389,9 +389,12 @@ pub fn parse(input: &str) -> Vec<ValueNode> {
 					None => true,
 					Some(c) => {
 						c <= 32
-							|| c == b'\'' || c == b'"'
-							|| c == b',' || c == b':'
-							|| c == b'/' || c == b'('
+							|| c == b'\''
+							|| c == b'"'
+							|| c == b','
+							|| c == b':'
+							|| c == b'/'
+							|| c == b'('
 							|| (c == b'*' && parent == (Parent::Func { calc: true }))
 							|| (c == b')' && stack.len() > 1)
 					}
@@ -408,9 +411,10 @@ pub fn parse(input: &str) -> Vec<ValueNode> {
 				let tb = token.as_bytes();
 				let node = if (tb[0] == b'u' || tb[0] == b'U')
 					&& tb.get(1) == Some(&b'+')
-					&& tb.len() > 2 && tb[2..]
-					.iter()
-					.all(|c| c.is_ascii_hexdigit() || *c == b'?' || *c == b'-')
+					&& tb.len() > 2
+					&& tb[2..]
+						.iter()
+						.all(|c| c.is_ascii_hexdigit() || *c == b'?' || *c == b'-')
 				{
 					ValueNode::UnicodeRange(token.to_owned())
 				} else {

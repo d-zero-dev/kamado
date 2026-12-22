@@ -17,6 +17,7 @@ on:
       - 'packages/kamado/**'
       - 'benchmarks/**'
       - '.github/workflows/rust.yml'
+      - '.github/actions/setup-rust/**'
   pull_request:
     branches:
       - main
@@ -29,6 +30,7 @@ on:
       - 'packages/kamado/**'
       - 'benchmarks/**'
       - '.github/workflows/rust.yml'
+      - '.github/actions/setup-rust/**'
 
 permissions:
   contents: read
@@ -65,20 +67,18 @@ jobs:
       - name: Install dependencies
         run: yarn install --immutable
 
-      # The toolchain version is pinned here, not in rust-toolchain.toml: a
-      # toolchain file makes every local `cargo` call reinstall that version.
       - name: Install Rust toolchain
-        run: |
-          rustup toolchain install 1.98.1 --profile minimal --component rustfmt --component clippy
-          rustup default 1.98.1
-          rustc --version
+        id: rust
+        uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt clippy
 
       # There are no external crates, so only the build output is worth caching.
       - name: Cache Rust build output
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-${{ matrix.os }}-1.98.1-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          key: rust-${{ matrix.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
 
       - name: No external crates
         run: node scripts/check-rust-no-external-crates.mjs

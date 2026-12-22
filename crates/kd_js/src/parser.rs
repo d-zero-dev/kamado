@@ -495,7 +495,8 @@ impl<'s> Parser<'s> {
 				"return" => {
 					self.advance()?;
 					if !(self.is_p(";")
-						|| self.is_p("}") || self.tok.kind == Kind::Eof
+						|| self.is_p("}")
+						|| self.tok.kind == Kind::Eof
 						|| self.tok.nl_before)
 					{
 						self.expression()?;
@@ -966,9 +967,12 @@ impl<'s> Parser<'s> {
 					&& matches!(
 						word,
 						"public"
-							| "private" | "protected"
-							| "readonly" | "abstract"
-							| "override" | "declare"
+							| "private"
+							| "protected"
+							| "readonly"
+							| "abstract"
+							| "override"
+							| "declare"
 					));
 			if !is_modifier {
 				break;
@@ -997,9 +1001,12 @@ impl<'s> Parser<'s> {
 				&& matches!(
 					word,
 					"public"
-						| "private" | "protected"
-						| "readonly" | "abstract"
-						| "override" | "declare"
+						| "private"
+						| "protected"
+						| "readonly"
+						| "abstract"
+						| "override"
+						| "declare"
 				) {
 				let (s, e) = (self.tok.start, self.tok.end);
 				self.erase(s, e);

@@ -1059,11 +1059,13 @@ impl Parser {
 							&& matches!(
 								self.chars.get(i + 1),
 								None | Some(' ' | '\t' | '\n' | '\r')
-							)) || (ind == 0
-							&& (self.slice_starts_with(i, "---")
-								|| self.slice_starts_with(i, "...")));
+							))
+							|| (ind == 0
+								&& (self.slice_starts_with(i, "---")
+									|| self.slice_starts_with(i, "...")));
 						if (ind as isize) >= min
-							&& !is_structural && !(flow && matches!(c, ']' | '}' | ','))
+							&& !is_structural
+							&& !(flow && matches!(c, ']' | '}' | ','))
 						{
 							// Make sure the continuation line is not itself a mapping key.
 							if !flow && self.line_is_mapping_key(i) {

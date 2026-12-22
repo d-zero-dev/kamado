@@ -14,7 +14,10 @@
  * 5. a value or a key written as the worst text it can be is read back as it was written.
  *
  * The cases of (2) and (3) are made from a seed, so that a failure is the same on every run and
- * says which seed it was.
+ * says which seed it was. Each seed is run twice: on a site with no `ui` settings, and on one
+ * whose `ui.keys.<key>.newKeyOrigin` sends some keys to `pages.overrides`. The laws alone would
+ * not show a key written in the wrong file (the list reads the same from either), so the second
+ * run also looks at where each key was written, and at (4) when `pages.overrides` changes.
  *
  * Run: `cargo build --release -p kd_napi`, `yarn build`, then
  * `node --test crates/kd_napi/check/sync.check.mjs`. Not named `*.test.*` on purpose so that vitest
@@ -24,6 +27,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+	cpSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -482,110 +486,378 @@ function differences(snapshot, rows) {
 	return out;
 }
 
-const SEEDS = Array.from({ length: 60 }, (_, i) => i + 1);
+/**
+ * The keys that the second setting sends to `pages.overrides`. The other keys the seeds add
+ * (`added2`, `added3`, `n`) stay in the file of the page, so that one batch writes both places.
+ */
+const KEYS_IN_OVERRIDES = ['added0', 'added1', 'title'];
 
-/** How many changes of each kind the seeds made: a law that is checked on nothing shows nothing. */
-const made = {};
-let seedsRun = 0;
+/**
+ * The site of the second setting. `/service/` has an entry in `pages.overrides` too, so that
+ * enough seeds add a key to an entry that is there: the one entry of `makeSite()` is met by too
+ * few of them.
+ *
+ * @returns {ReturnType<typeof makeSite>} the site
+ */
+function makeSiteWithKeysInOverrides() {
+	const site = makeSite({
+		ui: {
+			keys: Object.fromEntries(
+				KEYS_IN_OVERRIDES.map((key) => [key, { newKeyOrigin: 'overrides' }]),
+			),
+		},
+	});
+	const overrides = JSON.parse(site.read('pages.overrides.json'));
+	overrides.pages.push({ url: '/service/', meta: { navHidden: true } });
+	site.write('pages.overrides.json', `${JSON.stringify(overrides, null, '\t')}\n`);
+	return site;
+}
 
-for (const seed of SEEDS) {
-	test(`laws 2 and 3: seed ${seed} is applied as the script returned it, and returned again changes nothing`, async () => {
-		const site = makeSite();
-		const opened = open(site);
+/**
+ * @param {object} site
+ * @param {string} url
+ * @returns {object | undefined} the entry of the page in `pages.overrides`
+ */
+const entryOf = (site, url) =>
+	JSON.parse(site.read('pages.overrides.json')).pages.find((entry) => entry.url === url);
+
+/**
+ * The sidecar of a page file, which may have comment lines.
+ * @param {string} inputPath - The page file
+ * @returns {object} what the sidecar has, or nothing when there is none
+ */
+function sidecarOf(inputPath) {
+	const file = inputPath.replace(/\.[^./]+$/u, '.json');
+	return existsSync(file)
+		? JSON.parse(readFileSync(file, 'utf8').replaceAll(/^\s*\/\/.*$/gmu, ''))
+		: {};
+}
+
+/**
+ * The keys that the page files have themselves, as the core reads them on a copy of the site with
+ * no sidecar and no entry in `pages.overrides`.
+ * @param {object} site
+ * @returns {Map<string, object>} the metadata of each page file, by url
+ */
+function inFileMetaOf(site) {
+	const root = mkdtempSync(path.join(tmpdir(), 'kd-sync-files-'));
+	try {
+		cpSync(site.root, root, {
+			recursive: true,
+			filter: (from) => !['.cache', 'out'].includes(path.basename(from)),
+		});
+		for (const name of readdirSync(path.join(root, 'src'), { recursive: true })) {
+			if (name.endsWith('.json')) {
+				rmSync(path.join(root, 'src', name));
+			}
+		}
+		writeFileSync(path.join(root, 'pages.overrides.json'), '{"version":1,"pages":[]}\n');
+		const opened = open({ config: path.join(root, 'kamado.config.jsonc') });
 		try {
-			const { rows, exchanged, bodies } = rowsFrom(random(seed), opened.pages());
-			const file = scriptReturning(site, rows);
-			const prepared = await prepare(opened, site, file);
-			seedsRun += 1;
-			if (prepared.kind === 'nochange') {
-				made.nochange = (made.nochange ?? 0) + 1;
-				assert.deepEqual(differences(opened.pages(), rows), []);
-				return;
-			}
-			assert.equal(
-				prepared.kind,
-				'review',
-				`seed ${seed}: ${JSON.stringify(prepared.problems ?? prepared.message)}`,
-			);
-			for (const [kind, count] of Object.entries(prepared.summary.counts)) {
-				made[kind] = (made[kind] ?? 0) + count;
-			}
-			if (exchanged) {
-				made.exchanged = (made.exchanged ?? 0) + 1;
-			}
-			const applied = prepared.apply();
-			assert.equal(
-				applied.ok,
-				true,
-				`seed ${seed}: the core refused: ${JSON.stringify(applied)}\nrows: ${JSON.stringify(rows)}`,
-			);
-			// law 2
-			assert.deepEqual(
-				differences(opened.pages(), rows),
-				[],
-				`seed ${seed}\nrows: ${JSON.stringify(rows)}`,
-			);
-			// no page that keeps its file loses its body, whatever moved around it
-			const after = opened.pages();
-			for (const [url, marker] of bodies) {
-				if (marker === undefined) {
-					continue;
-				}
-				const kept = after.pages.find((page) => page.url === url);
-				assert.ok(kept && !kept.virtual, `seed ${seed}: ${url} has a file`);
-				assert.ok(
-					readFileSync(kept.inputPath, 'utf8').includes(`<p>${marker}</p>`),
-					`seed ${seed}: the body of ${url} is not ${marker} any more\nrows: ${JSON.stringify(rows)}`,
-				);
-			}
-			// law 3: the same rows again. Not for two pages that traded urls: after the trade the
-			// list holds the same pairs of url and file as before it, so the rows (which name
-			// the pairs the pages had before) say the same thing as they did and trade the pages
-			// again. A script that returns what it is given, as it is each time, does not meet this.
-			if (exchanged) {
-				return;
-			}
-			const again = await prepare(opened, site, file);
-			assert.equal(
-				again.kind,
-				'nochange',
-				`seed ${seed}: returned again it is ${again.kind}: ${JSON.stringify(again.summary?.changes ?? again.problems ?? again.message)}\nrows: ${JSON.stringify(rows)}`,
-			);
-			// and what is on disk is what a new editor reads (nothing is only in memory)
-			const fresh = open(site);
-			try {
-				assert.deepEqual(differences(fresh.pages(), rows), []);
-			} finally {
-				fresh.close();
-			}
+			return new Map(opened.pages().pages.map((page) => [page.url, page.meta]));
 		} finally {
 			opened.close();
-			rmSync(site.root, { recursive: true, force: true });
+		}
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+}
+
+/**
+ * Where each key that a page with a file has after the rows are applied must be (RFC §14.2, "書く
+ * 場所（出所）"): a key the page had stays where it was, and a new one goes where the config says. A
+ * page that is given its file takes the keys of its entry into the file. A row with no `meta`
+ * leaves the keys as they are. Read before the rows are applied.
+ * @param {object} site
+ * @param {object} snapshot - What the core listed
+ * @param {object[]} rows - What the script returns
+ * @returns {{ url: string, key: string, where: 'overrides' | 'sidecar' | 'inFile', way: 'kept' | 'moved' | 'newPage' | 'materialized' | 'intoEntry' | 'entryAdded' }[]} the keys
+ */
+function keyPlacesOf(site, snapshot, rows) {
+	const out = [];
+	for (const row of rows) {
+		// a row that names its file is that page wherever it goes; a new page has no old one
+		const old =
+			row.inputPath === undefined
+				? snapshot.pages.find((page) => page.url === row.url)
+				: (snapshot.pages.find(
+						(page) =>
+							!page.virtual &&
+							path.relative(snapshot.inputDir, page.inputPath) === row.inputPath,
+					) ?? snapshot.pages.find((page) => page.virtual && page.url === row.url));
+		if (row.virtual ?? old?.virtual ?? false) {
+			continue;
+		}
+		const entry = old === undefined ? undefined : entryOf(site, old.url);
+		for (const key of Object.keys(row.meta ?? old?.meta ?? {})) {
+			const newPlace = KEYS_IN_OVERRIDES.includes(key) ? 'overrides' : 'inFile';
+			let where = newPlace;
+			let way;
+			if (old === undefined) {
+				way = 'newPage';
+			} else if (Object.hasOwn(old.meta, key)) {
+				if (old.virtual) {
+					where = 'inFile';
+					way = 'moved';
+				} else {
+					where = Object.hasOwn(entry?.meta ?? {}, key)
+						? 'overrides'
+						: Object.hasOwn(sidecarOf(old.inputPath), key)
+							? 'sidecar'
+							: 'inFile';
+					way = 'kept';
+				}
+			} else if (old.virtual) {
+				way = 'materialized';
+			} else {
+				way = entry === undefined ? 'entryAdded' : 'intoEntry';
+			}
+			out.push({ url: row.url, key, where, way });
+		}
+	}
+	return out;
+}
+
+/**
+ * Asserts that each key is where it must be, and in no other of the three places.
+ * @param {object} site
+ * @param {object} after - What the core lists after the rows are applied
+ * @param {ReturnType<typeof keyPlacesOf>} places
+ * @param {string} note
+ */
+function assertWrittenWhereTheConfigSays(site, after, places, note) {
+	if (places.length === 0) {
+		return;
+	}
+	const inFile = inFileMetaOf(site);
+	for (const { url, key, where } of places) {
+		const { inputPath } = after.pages.find((page) => page.url === url);
+		assert.ok(inFile.has(url), `${note}\n${url} is a page file`);
+		assert.deepEqual(
+			{
+				overrides: Object.hasOwn(entryOf(site, url)?.meta ?? {}, key),
+				sidecar: Object.hasOwn(sidecarOf(inputPath), key),
+				inFile: Object.hasOwn(inFile.get(url), key),
+			},
+			{
+				overrides: where === 'overrides',
+				sidecar: where === 'sidecar',
+				inFile: where === 'inFile',
+			},
+			`${note}\n${url} ${key} is written in ${where}`,
+		);
+	}
+}
+
+/**
+ * The same script on another site like the one it was made for, with `pages.overrides` changed
+ * after the script was given the pages: every edit of a sync expects the hash of that file,
+ * whichever files it writes, so the whole batch is refused.
+ * @param {() => object} build - Makes the site
+ * @param {string} file - The script
+ * @param {string} note
+ */
+async function assertRefusedWhenPagesOverridesChanges(build, file, note) {
+	const site = build();
+	const opened = open(site);
+	try {
+		const prepared = await prepare(opened, site, file);
+		assert.equal(prepared.kind, 'review', note);
+		site.write('pages.overrides.json', `${site.read('pages.overrides.json')}\n`);
+		const before = tree(site.root);
+		const applied = prepared.apply();
+		assert.equal(applied.ok, false, note);
+		assert.equal(applied.code, 'conflict', note);
+		assert.deepEqual(tree(site.root), before, note);
+	} finally {
+		opened.close();
+		rmSync(site.root, { recursive: true, force: true });
+	}
+}
+
+/**
+ * Counts which ways the keys of one batch went.
+ * @param {Record<string, number>} counts - Added to
+ * @param {ReturnType<typeof keyPlacesOf>} places
+ */
+function countPlaces(counts, places) {
+	const count = (name) => {
+		counts[name] = (counts[name] ?? 0) + 1;
+	};
+	const fresh = new Set();
+	for (const { where, way } of places) {
+		if (way === 'kept') {
+			count(`kept in ${where}`);
+		} else if (way !== 'moved') {
+			fresh.add(where);
+			// apart from the kinds of change of the summary, which have a `materialized` too
+			count(where === 'overrides' ? `key ${way}` : 'new key in file');
+		}
+	}
+	if (fresh.size > 1) {
+		count('with new keys in both places');
+	}
+}
+
+/** The two settings every seed is run with. */
+const SETTINGS = [
+	{ label: '', build: () => makeSite(), checksPlace: false },
+	{
+		label: ', with newKeyOrigin (where keys are written, and law 4)',
+		build: makeSiteWithKeysInOverrides,
+		checksPlace: true,
+	},
+];
+
+const SEEDS = Array.from({ length: 60 }, (_, i) => i + 1);
+
+/**
+ * The tests of laws 2 and 3 from the seeds, for one of the settings.
+ * @param {(typeof SETTINGS)[number]} setting
+ */
+function testSeeds({ label, build, checksPlace }) {
+	/** How many changes of each kind the seeds made: a law that is checked on nothing shows nothing. */
+	const made = {};
+	let seedsRun = 0;
+
+	for (const seed of SEEDS) {
+		test(`laws 2 and 3${label}: seed ${seed} is applied as the script returned it, and returned again changes nothing`, async () => {
+			const site = build();
+			const opened = open(site);
+			try {
+				const snapshot = opened.pages();
+				const { rows, exchanged, bodies } = rowsFrom(random(seed), snapshot);
+				const places = checksPlace ? keyPlacesOf(site, snapshot, rows) : [];
+				const file = scriptReturning(site, rows);
+				const prepared = await prepare(opened, site, file);
+				seedsRun += 1;
+				if (prepared.kind === 'nochange') {
+					made.nochange = (made.nochange ?? 0) + 1;
+					assert.deepEqual(differences(opened.pages(), rows), []);
+					return;
+				}
+				assert.equal(
+					prepared.kind,
+					'review',
+					`seed ${seed}: ${JSON.stringify(prepared.problems ?? prepared.message)}`,
+				);
+				for (const [kind, count] of Object.entries(prepared.summary.counts)) {
+					made[kind] = (made[kind] ?? 0) + count;
+				}
+				if (exchanged) {
+					made.exchanged = (made.exchanged ?? 0) + 1;
+				}
+				const applied = prepared.apply();
+				assert.equal(
+					applied.ok,
+					true,
+					`seed ${seed}: the core refused: ${JSON.stringify(applied)}\nrows: ${JSON.stringify(rows)}`,
+				);
+				// law 2
+				assert.deepEqual(
+					differences(opened.pages(), rows),
+					[],
+					`seed ${seed}\nrows: ${JSON.stringify(rows)}`,
+				);
+				assertWrittenWhereTheConfigSays(
+					site,
+					opened.pages(),
+					places,
+					`seed ${seed}\nrows: ${JSON.stringify(rows)}`,
+				);
+				countPlaces(made, places);
+				if (places.some((place) => place.where === 'overrides' && place.way !== 'kept')) {
+					for (const kind of ['movedUrl', 'virtualized', 'deleted']) {
+						if (prepared.summary.counts[kind] > 0) {
+							made[`with ${kind}`] = (made[`with ${kind}`] ?? 0) + 1;
+						}
+					}
+					await assertRefusedWhenPagesOverridesChanges(build, file, `seed ${seed}`);
+					made.refused = (made.refused ?? 0) + 1;
+				}
+				// no page that keeps its file loses its body, whatever moved around it
+				const after = opened.pages();
+				for (const [url, marker] of bodies) {
+					if (marker === undefined) {
+						continue;
+					}
+					const kept = after.pages.find((page) => page.url === url);
+					assert.ok(kept && !kept.virtual, `seed ${seed}: ${url} has a file`);
+					assert.ok(
+						readFileSync(kept.inputPath, 'utf8').includes(`<p>${marker}</p>`),
+						`seed ${seed}: the body of ${url} is not ${marker} any more\nrows: ${JSON.stringify(rows)}`,
+					);
+				}
+				// law 3: the same rows again. Not for two pages that traded urls: after the trade the
+				// list holds the same pairs of url and file as before it, so the rows (which name
+				// the pairs the pages had before) say the same thing as they did and trade the pages
+				// again. A script that returns what it is given, as it is each time, does not meet this.
+				if (exchanged) {
+					return;
+				}
+				const again = await prepare(opened, site, file);
+				assert.equal(
+					again.kind,
+					'nochange',
+					`seed ${seed}: returned again it is ${again.kind}: ${JSON.stringify(again.summary?.changes ?? again.problems ?? again.message)}\nrows: ${JSON.stringify(rows)}`,
+				);
+				// and what is on disk is what a new editor reads (nothing is only in memory)
+				const fresh = open(site);
+				try {
+					assert.deepEqual(differences(fresh.pages(), rows), []);
+				} finally {
+					fresh.close();
+				}
+			} finally {
+				opened.close();
+				rmSync(site.root, { recursive: true, force: true });
+			}
+		});
+	}
+
+	test(`the seeds made every kind of change, in numbers that mean something${label}`, (t) => {
+		if (seedsRun !== SEEDS.length) {
+			// run by itself (a test name pattern): there is nothing counted to look at
+			t.skip('the seeds were not all run');
+			return;
+		}
+		for (const kind of [
+			'added',
+			'deleted',
+			'movedUrl',
+			'virtualized',
+			'materialized',
+			'meta',
+			'exchanged',
+			...(checksPlace
+				? [
+						'key entryAdded',
+						'key intoEntry',
+						'key newPage',
+						'key materialized',
+						'new key in file',
+						'with new keys in both places',
+						'kept in inFile',
+						'kept in overrides',
+						'kept in sidecar',
+						'refused',
+						'with movedUrl',
+						'with virtualized',
+						'with deleted',
+					]
+				: []),
+		]) {
+			assert.ok(
+				(made[kind] ?? 0) >= 5,
+				`${kind}: ${made[kind] ?? 0} in ${SEEDS.length} seeds`,
+			);
 		}
 	});
 }
 
-test('the seeds made every kind of change, in numbers that mean something', (t) => {
-	if (seedsRun !== SEEDS.length) {
-		// run by itself (a test name pattern): there is nothing counted to look at
-		t.skip('the seeds were not all run');
-		return;
-	}
-	for (const kind of [
-		'added',
-		'deleted',
-		'movedUrl',
-		'virtualized',
-		'materialized',
-		'meta',
-		'exchanged',
-	]) {
-		assert.ok(
-			(made[kind] ?? 0) >= 5,
-			`${kind}: ${made[kind] ?? 0} in ${SEEDS.length} seeds`,
-		);
-	}
-});
+for (const setting of SETTINGS) {
+	testSeeds(setting);
+}
 
 /**
  * Makes a script with `select`, from what a seed says: some of the pages are in the range, each
@@ -686,117 +958,152 @@ function scriptWithSelect(select, read) {
 	return file;
 }
 
-/** How many changes of each kind the seeds with `select` made. */
-const madeWithSelect = {};
-let selectSeedsRun = 0;
+/**
+ * The tests of laws 2 and 3 with `select` from the seeds, for one of the settings.
+ * @param {(typeof SETTINGS)[number]} setting
+ */
+function testSeedsWithSelect({ label, build, checksPlace }) {
+	/** How many changes of each kind the seeds with `select` made. */
+	const madeWithSelect = {};
+	let selectSeedsRun = 0;
 
-for (const seed of SEEDS) {
-	test(`laws 2 and 3 with select: seed ${seed} changes only what select names, leaves the rest as it was, and returned again changes nothing`, async () => {
-		const site = makeSite();
-		const opened = open(site);
-		try {
-			const snapshot = opened.pages();
-			const { select, read, expected, selected, kinds } = selectCaseFrom(
-				random(seed + 100_000),
-				snapshot,
-			);
-			const note = `seed ${seed}\nselect: ${JSON.stringify(select)}\nread: ${JSON.stringify(read)}`;
-			const before = tree(site.root);
-			// the files a page in the range may change: its own, its sidecar, and pages.overrides
-			const mayChange = new Set(selected.size > 0 ? ['pages.overrides.json'] : []);
-			for (const page of snapshot.pages) {
-				if (selected.has(page.url) && page.inputPath !== null && !page.virtual) {
-					const file = path.relative(site.root, page.inputPath);
-					mayChange.add(file);
-					mayChange.add(file.replace(/\.[^./]+$/u, '.json'));
-				}
-			}
-			const file = scriptWithSelect(select, read);
-			const prepared = await prepare(opened, site, file);
-			selectSeedsRun += 1;
-			for (const [kind, n] of Object.entries(kinds)) {
-				madeWithSelect[kind] = (madeWithSelect[kind] ?? 0) + n;
-			}
-			assert.ok(
-				prepared.kind === 'review' || prepared.kind === 'nochange',
-				`${note}\n${prepared.kind}: ${JSON.stringify(prepared.problems ?? prepared.message)}`,
-			);
-			if (prepared.kind === 'review') {
-				madeWithSelect.applied = (madeWithSelect.applied ?? 0) + 1;
-				const applied = prepared.apply();
-				assert.equal(
-					applied.ok,
-					true,
-					`${note}\nthe core refused: ${JSON.stringify(applied)}`,
-				);
-			}
-			// law 2: what is named is what was read, and nothing else moved
-			const after = opened.pages();
-			assert.deepEqual(
-				after.pages.map((page) => page.url).toSorted(),
-				[...expected.keys()].toSorted(),
-				note,
-			);
-			for (const page of after.pages) {
-				const want = expected.get(page.url);
-				assert.equal(page.virtual, want.virtual, `${note}\n${page.url} virtual`);
-				assert.deepEqual(page.meta, want.meta, `${note}\n${page.url} meta`);
-			}
-			const now = tree(site.root);
-			for (const [name, hash] of Object.entries(before)) {
-				if (!mayChange.has(name)) {
-					assert.equal(now[name], hash, `${note}\n${name} must be as it was`);
-				}
-			}
-			// law 3
-			const again = await prepare(opened, site, file);
-			assert.equal(
-				again.kind,
-				'nochange',
-				`${note}\nreturned again it is ${again.kind}: ${JSON.stringify(again.summary?.changes ?? again.problems ?? again.message)}`,
-			);
-			// and what is on disk is what a new editor reads
-			const fresh = open(site);
+	for (const seed of SEEDS) {
+		test(`laws 2 and 3 with select${label}: seed ${seed} changes only what select names, leaves the rest as it was, and returned again changes nothing`, async () => {
+			const site = build();
+			const opened = open(site);
 			try {
-				for (const page of fresh.pages().pages) {
-					assert.deepEqual(
-						page.meta,
-						expected.get(page.url).meta,
-						`${note}\n${page.url}`,
+				const snapshot = opened.pages();
+				const { select, read, expected, selected, kinds } = selectCaseFrom(
+					random(seed + 100_000),
+					snapshot,
+				);
+				const note = `seed ${seed}\nselect: ${JSON.stringify(select)}\nread: ${JSON.stringify(read)}`;
+				const before = tree(site.root);
+				// the files a page in the range may change: its own, its sidecar, and pages.overrides
+				const mayChange = new Set(selected.size > 0 ? ['pages.overrides.json'] : []);
+				for (const page of snapshot.pages) {
+					if (selected.has(page.url) && page.inputPath !== null && !page.virtual) {
+						const file = path.relative(site.root, page.inputPath);
+						mayChange.add(file);
+						mayChange.add(file.replace(/\.[^./]+$/u, '.json'));
+					}
+				}
+				// every page as it must be afterwards: the keys `select` does not name are located too
+				const places = checksPlace
+					? keyPlacesOf(
+							site,
+							snapshot,
+							[...expected].map(([url, page]) => ({ url, ...page })),
+						)
+					: [];
+				const file = scriptWithSelect(select, read);
+				const prepared = await prepare(opened, site, file);
+				selectSeedsRun += 1;
+				for (const [kind, n] of Object.entries(kinds)) {
+					madeWithSelect[kind] = (madeWithSelect[kind] ?? 0) + n;
+				}
+				assert.ok(
+					prepared.kind === 'review' || prepared.kind === 'nochange',
+					`${note}\n${prepared.kind}: ${JSON.stringify(prepared.problems ?? prepared.message)}`,
+				);
+				if (prepared.kind === 'review') {
+					madeWithSelect.applied = (madeWithSelect.applied ?? 0) + 1;
+					const applied = prepared.apply();
+					assert.equal(
+						applied.ok,
+						true,
+						`${note}\nthe core refused: ${JSON.stringify(applied)}`,
 					);
 				}
+				// law 2: what is named is what was read, and nothing else moved
+				const after = opened.pages();
+				assert.deepEqual(
+					after.pages.map((page) => page.url).toSorted(),
+					[...expected.keys()].toSorted(),
+					note,
+				);
+				for (const page of after.pages) {
+					const want = expected.get(page.url);
+					assert.equal(page.virtual, want.virtual, `${note}\n${page.url} virtual`);
+					assert.deepEqual(page.meta, want.meta, `${note}\n${page.url} meta`);
+				}
+				const now = tree(site.root);
+				for (const [name, hash] of Object.entries(before)) {
+					if (!mayChange.has(name)) {
+						assert.equal(now[name], hash, `${note}\n${name} must be as it was`);
+					}
+				}
+				assertWrittenWhereTheConfigSays(site, after, places, note);
+				countPlaces(madeWithSelect, places);
+				if (places.some((place) => place.where === 'overrides' && place.way !== 'kept')) {
+					await assertRefusedWhenPagesOverridesChanges(build, file, note);
+					madeWithSelect.refused = (madeWithSelect.refused ?? 0) + 1;
+				}
+				// law 3
+				const again = await prepare(opened, site, file);
+				assert.equal(
+					again.kind,
+					'nochange',
+					`${note}\nreturned again it is ${again.kind}: ${JSON.stringify(again.summary?.changes ?? again.problems ?? again.message)}`,
+				);
+				// and what is on disk is what a new editor reads
+				const fresh = open(site);
+				try {
+					for (const page of fresh.pages().pages) {
+						assert.deepEqual(
+							page.meta,
+							expected.get(page.url).meta,
+							`${note}\n${page.url}`,
+						);
+					}
+				} finally {
+					fresh.close();
+				}
 			} finally {
-				fresh.close();
+				opened.close();
+				rmSync(site.root, { recursive: true, force: true });
 			}
-		} finally {
-			opened.close();
-			rmSync(site.root, { recursive: true, force: true });
+		});
+	}
+
+	test(`the seeds with select made every kind of change, in numbers that mean something${label}`, (t) => {
+		if (selectSeedsRun !== SEEDS.length) {
+			t.skip('the seeds were not all run');
+			return;
+		}
+		for (const kind of [
+			'applied',
+			'somePagesOnly',
+			'someKeysOnly',
+			'keyChanged',
+			'keyAdded',
+			'keyDeleted',
+			'virtualNamedFlipped',
+			'virtualNamedKept',
+			'virtualNotNamed',
+			// the paths `select` does not reach in numbers are fixed cases below
+			...(checksPlace
+				? [
+						'key entryAdded',
+						'key intoEntry',
+						'kept in inFile',
+						'kept in overrides',
+						'kept in sidecar',
+						'refused',
+					]
+				: []),
+		]) {
+			assert.ok(
+				(madeWithSelect[kind] ?? 0) >= 5,
+				`${kind}: ${madeWithSelect[kind] ?? 0} in ${SEEDS.length} seeds`,
+			);
 		}
 	});
 }
 
-test('the seeds with select made every kind of change, in numbers that mean something', (t) => {
-	if (selectSeedsRun !== SEEDS.length) {
-		t.skip('the seeds were not all run');
-		return;
-	}
-	for (const kind of [
-		'applied',
-		'somePagesOnly',
-		'someKeysOnly',
-		'keyChanged',
-		'keyAdded',
-		'keyDeleted',
-		'virtualNamedFlipped',
-		'virtualNamedKept',
-		'virtualNotNamed',
-	]) {
-		assert.ok(
-			(madeWithSelect[kind] ?? 0) >= 5,
-			`${kind}: ${madeWithSelect[kind] ?? 0} in ${SEEDS.length} seeds`,
-		);
-	}
-});
+for (const setting of SETTINGS) {
+	testSeedsWithSelect(setting);
+}
 
 test('law 4: a script that fails leaves every byte as it was, whichever way it fails', async () => {
 	const site = makeSite();
@@ -1539,6 +1846,64 @@ test('a new key that the config sends to pages.overrides is written in the entry
 		assert.equal(entry('/service/').meta.rank, 3);
 		assert.equal(entry('/service/').virtual, undefined);
 		assert.deepEqual(entry('/about/').meta, { navHidden: false, rank: 3 });
+		const again = await prepare(opened, site, file);
+		assert.equal(again.kind, 'nochange');
+	} finally {
+		opened.close();
+		rmSync(site.root, { recursive: true, force: true });
+	}
+});
+
+test('a sync that only adds a key to pages.overrides is refused when that file changes meanwhile', async () => {
+	const build = () => makeSite({ ui: { keys: { rank: { newKeyOrigin: 'overrides' } } } });
+	const site = build();
+	const opened = open(site);
+	try {
+		const rows = opened
+			.pages()
+			.pages.map((page) =>
+				page.url === '/service/'
+					? { url: page.url, meta: { ...page.meta, rank: 3 } }
+					: { url: page.url },
+			);
+		await assertRefusedWhenPagesOverridesChanges(
+			build,
+			scriptReturning(site, rows),
+			'rank of /service/',
+		);
+	} finally {
+		opened.close();
+		rmSync(site.root, { recursive: true, force: true });
+	}
+});
+
+test('with select, a virtual page given its file and a page with a file take new keys in both places', async () => {
+	const site = makeSiteWithKeysInOverrides();
+	const opened = open(site);
+	try {
+		const select = [
+			{ url: '/ext/', virtual: true, meta: { added0: '', added2: '' } },
+			{ url: '/service/', meta: { added1: '', added2: '' } },
+		];
+		const read = [
+			{ url: '/ext/', virtual: false, meta: { added0: 1, added2: 2 } },
+			{ url: '/service/', meta: { added1: 3, added2: 4 } },
+		];
+		const places = keyPlacesOf(site, opened.pages(), read);
+		assert.deepEqual(
+			places.map((place) => `${place.way} ${place.where}`),
+			[
+				'materialized overrides',
+				'materialized inFile',
+				'intoEntry overrides',
+				'intoEntry inFile',
+			],
+		);
+		const file = scriptWithSelect(select, read);
+		const prepared = await prepare(opened, site, file);
+		assert.equal(prepared.kind, 'review');
+		assert.equal(prepared.apply().ok, true);
+		assertWrittenWhereTheConfigSays(site, opened.pages(), places, 'select');
 		const again = await prepare(opened, site, file);
 		assert.equal(again.kind, 'nochange');
 	} finally {

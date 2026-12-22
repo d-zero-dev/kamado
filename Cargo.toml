@@ -3,12 +3,13 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-# Kept equal to lerna.json by scripts/sync-cargo-version.mjs (run by `yarn release*`, which wraps `lerna version`).
+# Set to the version of lerna.json by scripts/sync-cargo-version.mjs, which publish.yml runs before it
+# builds the addon (the change is not committed).
 version = "3.0.0-alpha.8"
 edition = "2024"
 license = "MIT"
 publish = false
-rust-version = "1.98"
+rust-version = "1.100"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

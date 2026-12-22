@@ -206,7 +206,8 @@ fn closers_of(src: &str, toks: &[Token]) -> String {
 			.iter()
 			.rev()
 			.take_while(|&&b| b == b'\\')
-			.count() % 2
+			.count()
+			% 2
 			== 1
 	{
 		tail.push_str(if last.kind == Kind::String {
@@ -520,8 +521,8 @@ impl Parser<'_> {
 	fn declaration(&self, start: usize, end: usize, eof: bool) -> Option<Declaration> {
 		let mut colon = None;
 		let mut depth = 0usize;
-		for i in start..end {
-			match self.toks[i].kind {
+		for (i, t) in self.toks[..end].iter().enumerate().skip(start) {
+			match t.kind {
 				Kind::Colon if depth == 0 => {
 					colon = Some(i);
 					break;

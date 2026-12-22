@@ -39,6 +39,14 @@
 			"depNameTemplate": "corepack",
 			"datasourceTemplate": "npm",
 			"versioningTemplate": "npm"
+		},
+		{
+			"description": "The Rust toolchain of every workflow is written once, in the setup-rust action. rust-toolchain.toml is not used (docs/v3/development.md), so no built-in manager finds it",
+			"customType": "regex",
+			"managerFilePatterns": ["/^\\.github/actions/setup-rust/action\\.yml$/"],
+			"matchStrings": ["RUST_VERSION: '(?<currentValue>\\d+\\.\\d+\\.\\d+)'"],
+			"depNameTemplate": "rust",
+			"datasourceTemplate": "rust-version"
 		}
 	],
 	"packageRules": [
@@ -201,6 +209,12 @@
 		{
 			"description": "Rule 57: the release automation changes how this repository publishes; a person reviews every update",
 			"matchPackageNames": ["@d-zero/release-automation"],
+			"automerge": false,
+			"addLabels": ["manual-review"]
+		},
+		{
+			"description": "A person merges a Rust toolchain update: the required CI of dev runs neither `cargo test` nor clippy on Linux, so rust.yml has to be read before the merge",
+			"matchDatasources": ["rust-version"],
 			"automerge": false,
 			"addLabels": ["manual-review"]
 		},
