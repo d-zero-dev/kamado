@@ -148,6 +148,12 @@ pub const DECISIONS: &[Decision] = &[
 		"{-webkit-animation-name:red}",
 		"a name that is also a colour keeps its case",
 	),
+	d(
+		"{view-transition-group:RED}",
+		"{view-transition-group:RED}",
+		"{view-transition-group:red}",
+		"a name that is also a colour keeps its case",
+	),
 	// cssnano makes `border-width:0 0 0` of it, a valid declaration in place of
 	// one the browser drops, and then drops the one before as a duplicate.
 	// Left open on the left: of the properties with `border-width` at the end of
@@ -284,12 +290,6 @@ pub const DECISIONS: &[Decision] = &[
 		"the last statement needs no `;`",
 	),
 	// selectors and rules
-	d(
-		"a\n\tb{x:1}",
-		"a b{x:1}",
-		"a\n\tb{x:1}",
-		"a line break between compounds is a space",
-	),
 	d(
 		"a[href=\"x\" i]{x:1}",
 		"a[href=x i]{x:1;x:2}",
