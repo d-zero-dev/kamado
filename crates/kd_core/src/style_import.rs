@@ -27,6 +27,11 @@
 //!   (§ 6.4.2) has `a.b`, and declares `b` before `a` (§ 6.4.3). With at most
 //!   one `layer()` the order changes nothing a browser does, and the order of
 //!   postcss-import is kept.
+//! - A `@layer` whose name is not a name is dropped by a browser, so it
+//!   declares no layer; postcss-import counts it.
+//! - A `/*` inside a `url()` without quotes is part of the address (CSS Syntax,
+//!   <https://www.w3.org/TR/css-syntax-3/>), and a comment in an `@import` is
+//!   not read as part of it.
 //! - The layers an import declares are declared in the order they appear in
 //!   the source. postcss-import moves the `@layer` statements and the remote
 //!   imports in front of the body, which would declare a layer of the body
@@ -565,15 +570,28 @@ fn warn(ctx: &mut Context<'_>, message: String) {
 	}
 }
 
+/// `statement` with each run of line breaks as one space, without the
+/// indentation around it: the build report has a line for each warning.
+fn one_line(statement: &str) -> String {
+	statement
+		.split(['\n', '\r', '\x0C'])
+		.map(str::trim)
+		.filter(|line| !line.is_empty())
+		.collect::<Vec<_>>()
+		.join(" ")
+}
+
 /// The warning for an `@import` or `@charset` that is left out (postcss-import
 /// words them like this).
 fn dropped_warning(path: &str, name: &str, statement: &str) -> String {
+	let statement = one_line(statement);
 	if name == "charset" {
 		return format!("{path}: @charset must precede all other statements: {statement}");
 	}
 	let params = statement
-		.strip_prefix("@import")
-		.unwrap_or(statement)
+		.split_at_checked("@import".len())
+		.filter(|(word, _)| word.eq_ignore_ascii_case("@import"))
+		.map_or(statement.as_str(), |(_, rest)| rest)
 		.trim_end_matches(';');
 	if parse_import(0, 0, params).is_none() {
 		return format!("{path}: Unable to find uri in '{statement}'");
@@ -673,9 +691,9 @@ fn body_layers_in(
 	out: &mut Vec<(Chain, Vec<String>)>,
 ) {
 	let bytes = text.as_bytes();
-	let path_of = |name: &str| {
+	let path_of = |name: Vec<String>| {
 		let mut path = parent.to_vec();
-		path.extend(name.split('.').map(|s| s.trim().to_owned()));
+		path.extend(name);
 		path
 	};
 	let mut i = from;
@@ -701,15 +719,12 @@ fn body_layers_in(
 				let name = name_end.map(|n| text[i + 1..n].to_ascii_lowercase());
 				let prelude = name_end.map(|n| without_comments(&text[n..end]));
 				let prelude = prelude.as_deref().map(str::trim).unwrap_or_default();
-				// Each name is identifiers joined by `.`, with nothing in between.
-				let valid_names = |names: &str| {
-					names
-						.split(',')
-						.all(|n| n.trim().split('.').all(is_layer_ident))
-				};
+				let names = name_end
+					.filter(|_| name.as_deref() == Some("layer"))
+					.and_then(|n| layer_names(&text[n..end]));
 				if terminator == b';' {
-					if name.as_deref() == Some("layer") && valid_names(prelude) {
-						out.extend(prelude.split(',').map(|n| (conditions.clone(), path_of(n))));
+					for name in names.into_iter().flatten() {
+						out.push((conditions.clone(), path_of(name)));
 					}
 					i = end + 1;
 					continue;
@@ -719,10 +734,13 @@ fn body_layers_in(
 				let closed = close > end + 1 && bytes[close - 1] == b'}';
 				let inner = (end + 1, if closed { close - 1 } else { close });
 				match name.as_deref() {
-					Some("layer") if !prelude.contains(',') && valid_names(prelude) => {
-						let path = path_of(prelude);
-						out.push((conditions.clone(), path.clone()));
-						body_layers_in(text, inner.0, inner.1, conditions, &path, out);
+					Some("layer") => {
+						// A block has one name.
+						if let Some(Ok([name])) = names.map(<[_; 1]>::try_from) {
+							let path = path_of(name);
+							out.push((conditions.clone(), path.clone()));
+							body_layers_in(text, inner.0, inner.1, conditions, &path, out);
+						}
 					}
 					Some(rule @ ("media" | "supports")) if !prelude.is_empty() => {
 						let mut nested = conditions.clone();
@@ -744,14 +762,177 @@ fn body_layers_in(
 	}
 }
 
+/// The names an `@layer` lists, each as the identifiers that `.` joins, or
+/// `None` when the prelude is no such list: a browser drops that `@layer`, so
+/// it declares nothing. A comment may stand next to a `.` or a `,`, but does
+/// not join two identifiers.
+fn layer_names(prelude: &str) -> Option<Vec<Vec<String>>> {
+	// A comment as a character that no identifier has.
+	let text = replace_comments(prelude, "\0");
+	let gap = |c: char| c.is_ascii_whitespace() || c == '\0';
+	let mut rest = text.trim_start_matches(gap);
+	let mut names = Vec::new();
+	loop {
+		let mut name = Vec::new();
+		loop {
+			let (ident, after) = rest.split_at(ident_len(rest));
+			if !is_layer_ident(ident) {
+				return None;
+			}
+			name.push(canonical_ident(ident));
+			match after.trim_start_matches('\0').strip_prefix('.') {
+				Some(next) => rest = next.trim_start_matches('\0'),
+				None => {
+					rest = after.trim_start_matches(gap);
+					break;
+				}
+			}
+		}
+		names.push(name);
+		if rest.is_empty() {
+			return Some(names);
+		}
+		rest = rest.strip_prefix(',')?.trim_start_matches(gap);
+	}
+}
+
+/// The identifiers of the layer that `layer(a.b)` names, split at each `.`
+/// that no escape takes.
+fn layer_parts(layer: &str) -> Vec<String> {
+	let mut parts = Vec::new();
+	let mut part = String::new();
+	let mut escaped = false;
+	for c in layer.chars() {
+		if c == '.' && !escaped {
+			parts.push(canonical_ident(trim_ident(&part)));
+			part.clear();
+			continue;
+		}
+		escaped = c == '\\' && !escaped;
+		part.push(c);
+	}
+	parts.push(canonical_ident(trim_ident(&part)));
+	parts
+}
+
+/// `text` without the white space around it; a space that is escaped stays.
+fn trim_ident(text: &str) -> &str {
+	let space = |c: char| c.is_ascii_whitespace();
+	let text = text.trim_start_matches(space);
+	let trimmed = text.trim_end_matches(space);
+	let escapes = trimmed.len() - trimmed.trim_end_matches('\\').len();
+	if escapes % 2 == 1 && trimmed.len() < text.len() {
+		&text[..=trimmed.len()]
+	} else {
+		trimmed
+	}
+}
+
+/// The identifier `raw` stands for, written one way (CSSOM, "serialize an
+/// identifier"), so that `\61` and `a` are one name.
+fn canonical_ident(raw: &str) -> String {
+	// Most names have no escape, and are written that way already.
+	if !raw.contains('\\') {
+		return raw.to_owned();
+	}
+	let value = unescape_ident(raw);
+	let hyphen_first = value.starts_with('-');
+	let mut out = String::with_capacity(raw.len());
+	for (i, c) in value.chars().enumerate() {
+		let digit_first = c.is_ascii_digit() && (i == 0 || i == 1 && hyphen_first);
+		if c.is_ascii_control() || digit_first {
+			out.push_str(&format!("\\{:x} ", u32::from(c)));
+		} else if value == "-" || c.is_ascii() && !c.is_ascii_alphanumeric() && !"-_".contains(c) {
+			out.push('\\');
+			out.push(c);
+		} else {
+			out.push(c);
+		}
+	}
+	out
+}
+
+/// The value of the identifier `raw`: each escape as the character it stands
+/// for (CSS Syntax § 4.3.7).
+fn unescape_ident(raw: &str) -> String {
+	let mut out = String::with_capacity(raw.len());
+	let mut chars = raw.chars().peekable();
+	while let Some(c) = chars.next() {
+		if c != '\\' {
+			out.push(c);
+			continue;
+		}
+		let Some(first) = chars.next() else {
+			out.push('\u{fffd}');
+			break;
+		};
+		let Some(mut code) = first.to_digit(16) else {
+			out.push(first);
+			continue;
+		};
+		for _ in 0..5 {
+			let Some(digit) = chars.peek().and_then(|c| c.to_digit(16)) else {
+				break;
+			};
+			code = code * 16 + digit;
+			chars.next();
+		}
+		// One white space ends the escape and is part of it.
+		if chars.next_if_eq(&'\r').is_some() {
+			chars.next_if_eq(&'\n');
+		} else {
+			chars.next_if(char::is_ascii_whitespace);
+		}
+		let escaped = char::from_u32(code).filter(|&c| c != '\0');
+		out.push(escaped.unwrap_or('\u{fffd}'));
+	}
+	out
+}
+
+/// The length of the name code points and escapes at the start of `s` (CSS
+/// Syntax § 4.3.11).
+fn ident_len(s: &str) -> usize {
+	let mut chars = s.char_indices().peekable();
+	while let Some((i, c)) = chars.next() {
+		if c == '\\' {
+			match chars.next() {
+				None | Some((_, '\n' | '\r' | '\x0C')) => return i,
+				Some((_, first)) if first.is_ascii_hexdigit() => {
+					for _ in 0..5 {
+						if chars.next_if(|(_, c)| c.is_ascii_hexdigit()).is_none() {
+							break;
+						}
+					}
+					// One white space ends the escape and is part of it.
+					if chars.next_if(|&(_, c)| c == '\r').is_some() {
+						chars.next_if(|&(_, c)| c == '\n');
+					} else {
+						chars.next_if(|(_, c)| c.is_ascii_whitespace());
+					}
+				}
+				Some(_) => {}
+			}
+		} else if !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii()) {
+			return i;
+		}
+	}
+	s.len()
+}
+
 /// Whether `s` is one name of a layer: an identifier (no white space, not
 /// starting with a digit; an escape or a character outside ASCII is part of
-/// it).
+/// it) that is none of the CSS-wide keywords.
 fn is_layer_ident(s: &str) -> bool {
 	!s.is_empty()
-		&& !s.starts_with(|c: char| c.is_ascii_digit())
-		&& s.chars()
-			.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '\\') || !c.is_ascii())
+		&& ident_len(s) == s.len()
+		&& s != "-"
+		&& !s
+			.strip_prefix('-')
+			.unwrap_or(s)
+			.starts_with(|c: char| c.is_ascii_digit())
+		&& !["initial", "inherit", "unset", "revert", "revert-layer"]
+			.iter()
+			.any(|keyword| unescape_ident(s).eq_ignore_ascii_case(keyword))
 }
 
 /// `s` without the parentheses around all of it: `(a)` gives `a`, but
@@ -780,19 +961,9 @@ fn skip_block(text: &str, open: usize) -> usize {
 	let mut i = open;
 	while i < bytes.len() {
 		match bytes[i] {
-			b'"' | b'\'' => {
-				let quote = bytes[i];
-				i += 1;
-				while i < bytes.len() && bytes[i] != quote {
-					i += if bytes[i] == b'\\' { 2 } else { 1 };
-				}
-				i += 1;
-			}
-			b'/' if bytes.get(i + 1) == Some(&b'*') => {
-				i = text[i + 2..]
-					.find("*/")
-					.map_or(bytes.len(), |p| i + 2 + p + 2);
-			}
+			b'"' | b'\'' => i = string_end(bytes, i),
+			b'/' if bytes.get(i + 1) == Some(&b'*') => i = comment_end(text, i),
+			b'(' if opens_a_bare_url(text, i) => i = bare_url_end(bytes, i),
 			b'{' => {
 				depth += 1;
 				i += 1;
@@ -821,7 +992,7 @@ fn layer_path(ctx: &mut Context<'_>, chain: &Chain) -> Vec<String> {
 				ctx.anonymous += 1;
 				path.push(format!("\0{}", ctx.anonymous));
 			}
-			Some(layer) => path.extend(layer.split('.').map(|s| s.trim().to_owned())),
+			Some(layer) => path.extend(layer_parts(layer)),
 			None => {}
 		}
 	}
@@ -841,15 +1012,15 @@ fn wrappers_key(chain: &Chain) -> String {
 
 /// The layers `@layer a, b.c;` declares under `chain`.
 fn layer_statement_declares(ctx: &mut Context<'_>, chain: &Chain, statement: &str) -> Vec<Decl> {
-	let names = without_comments(statement.get(6..).unwrap_or_default());
-	let names = names.trim().trim_end_matches(';');
+	let prelude = statement.get(6..).unwrap_or_default().trim_end();
+	let names = layer_names(prelude.strip_suffix(';').unwrap_or(prelude)).unwrap_or_default();
 	let wrappers = wrappers_key(chain);
 	let parent = layer_path(ctx, chain);
 	names
-		.split(',')
+		.into_iter()
 		.map(|name| {
 			let mut path = parent.clone();
-			path.extend(name.split('.').map(|s| s.trim().to_owned()));
+			path.extend(name);
 			Decl {
 				wrappers: wrappers.clone(),
 				path,
@@ -860,16 +1031,78 @@ fn layer_statement_declares(ctx: &mut Context<'_>, chain: &Chain, statement: &st
 
 /// `text` without its `/* ... */` comments.
 fn without_comments(text: &str) -> String {
-	let mut out = String::with_capacity(text.len());
-	let mut rest = text;
-	while let Some(at) = rest.find("/*") {
-		out.push_str(&rest[..at]);
-		rest = rest[at + 2..]
-			.find("*/")
-			.map_or("", |end| &rest[at + 2 + end + 2..]);
+	replace_comments(text, "")
+}
+
+/// `text` with `gap` in place of each `/* ... */` comment. In a string or in a
+/// `url()` without quotes, `/*` is not a comment (CSS Syntax § 4.3).
+fn replace_comments(text: &str, gap: &str) -> String {
+	// Every at-rule of a body comes here, and most have no comment.
+	if !text.contains("/*") {
+		return text.to_owned();
 	}
-	out.push_str(rest);
+	let bytes = text.as_bytes();
+	let mut out = String::with_capacity(text.len());
+	// Where the run that is copied as it is starts.
+	let mut from = 0;
+	let mut i = 0;
+	while i < bytes.len() {
+		match bytes[i] {
+			b'\\' => i += 2,
+			b'"' | b'\'' => i = string_end(bytes, i),
+			b'(' if opens_a_bare_url(text, i) => i = bare_url_end(bytes, i),
+			b'/' if bytes.get(i + 1) == Some(&b'*') => {
+				out.push_str(&text[from..i]);
+				out.push_str(gap);
+				i = comment_end(text, i);
+				from = i;
+			}
+			_ => i += 1,
+		}
+	}
+	out.push_str(&text[from..]);
 	out
+}
+
+/// Where the comment that opens at `at` ends: behind its `*/`, or at the end of
+/// the text.
+fn comment_end(text: &str, at: usize) -> usize {
+	text[at + 2..]
+		.find("*/")
+		.map_or(text.len(), |p| at + 2 + p + 2)
+}
+
+/// Where the string whose quote is at `at` ends: behind the closing quote, or
+/// at the end of the text.
+fn string_end(bytes: &[u8], at: usize) -> usize {
+	let mut i = at + 1;
+	while i < bytes.len() && bytes[i] != bytes[at] {
+		i += if bytes[i] == b'\\' { 2 } else { 1 };
+	}
+	(i + 1).min(bytes.len())
+}
+
+/// Where the `url()` without quotes that opens at `open` ends: behind its `)`,
+/// or at the end of the text. Nothing in between starts a comment or a string.
+fn bare_url_end(bytes: &[u8], open: usize) -> usize {
+	let mut i = open;
+	while i < bytes.len() && bytes[i] != b')' {
+		i += if bytes[i] == b'\\' { 2 } else { 1 };
+	}
+	(i + 1).min(bytes.len())
+}
+
+/// Whether the `(` at `at` opens a `url()` whose address is not in quotes.
+fn opens_a_bare_url(text: &str, at: usize) -> bool {
+	let before = &text.as_bytes()[..at];
+	let Some(start) = before.len().checked_sub(3) else {
+		return false;
+	};
+	before[start..].eq_ignore_ascii_case(b"url")
+		&& !before[..start]
+			.last()
+			.is_some_and(|&c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+		&& !text[at + 1..].trim_start().starts_with(['"', '\''])
 }
 
 /// The layer a remote import puts its sheet in, if it names one.
@@ -901,7 +1134,7 @@ fn declare_path(chain: &Chain, inner: &[String]) -> Option<Header> {
 	let path: Vec<String> = chain
 		.iter()
 		.filter_map(|c| c.layer.as_deref())
-		.flat_map(|l| l.split('.').map(|s| s.trim().to_owned()))
+		.flat_map(layer_parts)
 		.chain(inner.iter().cloned())
 		.collect();
 	let conditions: Chain = chain
@@ -1509,19 +1742,9 @@ fn find_statement_end(text: &str, from: usize) -> Option<(usize, u8)> {
 	let mut depth = 0usize;
 	while i < bytes.len() {
 		match bytes[i] {
-			b'"' | b'\'' => {
-				let quote = bytes[i];
-				i += 1;
-				while i < bytes.len() && bytes[i] != quote {
-					i += if bytes[i] == b'\\' { 2 } else { 1 };
-				}
-				i += 1;
-			}
-			b'/' if bytes.get(i + 1) == Some(&b'*') => {
-				i = text[i + 2..]
-					.find("*/")
-					.map_or(bytes.len(), |p| i + 2 + p + 2);
-			}
+			b'"' | b'\'' => i = string_end(bytes, i),
+			b'/' if bytes.get(i + 1) == Some(&b'*') => i = comment_end(text, i),
+			b'(' if opens_a_bare_url(text, i) => i = bare_url_end(bytes, i),
 			b'(' | b'[' => {
 				depth += 1;
 				i += 1;
@@ -1540,6 +1763,8 @@ fn find_statement_end(text: &str, from: usize) -> Option<(usize, u8)> {
 
 /// `url("x") layer(a) supports(display: grid) screen and (min-width: 1px)`.
 fn parse_import(start: usize, end: usize, params: &str) -> Option<Import> {
+	// A comment separates what is on its two sides, and is no part of it.
+	let params = replace_comments(params, " ");
 	let params = params.trim();
 	let (uri, rest) = take_uri(params)?;
 	let full_uri = params[..params.len() - rest.len()].trim().to_owned();
@@ -1551,7 +1776,7 @@ fn parse_import(start: usize, end: usize, params: &str) -> Option<Import> {
 		if layer.is_none() && supports.is_none() && is_keyword(&lower, "layer") {
 			if lower[5..].starts_with('(') {
 				let (inner, after) = take_parens(&rest[5..])?;
-				layer = Some(inner.trim().to_owned());
+				layer = Some(trim_ident(inner).to_owned());
 				rest = after.trim_start();
 			} else {
 				layer = Some(String::new());
@@ -1724,6 +1949,99 @@ mod tests {
 		let c = parsed("url(plain.css)");
 		assert_eq!(c.uri, "plain.css");
 		assert!(parse_import(0, 0, "not-a-uri").is_none());
+	}
+
+	#[test]
+	fn the_comments_of_an_import_are_not_part_of_it() {
+		let parsed = |params: &str| parse_import(0, 0, params).unwrap();
+		let a = parsed(" /* 1 */ 'a.css' /* 2 */ layer(low) /* 3 */");
+		assert_eq!(
+			(a.uri.as_str(), a.layer.as_deref(), a.media.as_deref()),
+			("a.css", Some("low"), None)
+		);
+		let b = parsed("url(a.css)/* 4 */supports(display: grid)/* 5 */screen/* 6 */and (color)");
+		assert_eq!(
+			(b.supports.as_deref(), b.media.as_deref()),
+			(Some("display: grid"), Some("screen and (color)"))
+		);
+		// In a string or in a `url()` without quotes, `/*` is part of the address.
+		assert_eq!(parsed("'a/*b*/.css'").uri, "a/*b*/.css");
+		assert_eq!(parsed("URL( a/*b*/.css )").uri, "a/*b*/.css");
+		assert_eq!(parsed("url(\"a/*b*/.css\" /* 7 */)").uri, "a/*b*/.css");
+	}
+
+	#[test]
+	fn an_import_with_comments_is_inlined_like_one_without() {
+		let dir = Dir::new("import-comments");
+		dir.write("a.css", "a{b:c}\n");
+		let plain = dir.write("plain.css", "@import 'a.css' layer(low);\n");
+		let commented = dir.write(
+			"commented.css",
+			"@import /* 1 */ 'a.css' /* 2 */ layer(low) /* 3 */;\n",
+		);
+		let plain = bundle(&plain, &[]).unwrap();
+		let commented = bundle(&commented, &[]).unwrap();
+		assert_eq!(commented.css, plain.css);
+		assert_eq!(commented.warnings, plain.warnings);
+
+		dir.write("r.css", "@import url(https://example.com/x.css);\n");
+		dir.write(
+			"rc.css",
+			"@import url(https://example.com/x.css) /* 4 */;\n",
+		);
+		let plain = dir.write("layered.css", "@import 'r.css' layer(a);\n");
+		let commented = dir.write("layered-commented.css", "@import 'rc.css' layer(a);\n");
+		assert_eq!(
+			bundle(&commented, &[]).unwrap().css,
+			bundle(&plain, &[]).unwrap().css
+		);
+	}
+
+	#[test]
+	fn a_layer_statement_that_a_browser_drops_declares_nothing() {
+		let dir = Dir::new("declare-invalid");
+		dir.write("a.css", "a{b:c}\n");
+		// `x y` is not a name, so the first statement does not declare `low`.
+		let entry = dir.write(
+			"main.css",
+			"@import 'a.css' layer(low);\n@layer low, x y;\n@layer high;\n",
+		);
+		let css = bundle(&entry, &[]).unwrap().css;
+		assert!(
+			css.starts_with("@layer low;\n@layer low, x y;\n@layer high;\n"),
+			"{css}"
+		);
+	}
+
+	#[test]
+	fn a_name_with_an_escape_in_it_declares_its_layer() {
+		let dir = Dir::new("declare-escapes");
+		dir.write("a.css", "a{b:c}\n");
+		let entry = dir.write(
+			"main.css",
+			"@import 'a.css' layer(low);\n@layer tw\\:x, low;\n",
+		);
+		let bundled = bundle(&entry, &[]).unwrap();
+		assert!(
+			bundled
+				.css
+				.starts_with("@layer low;\n@layer tw\\:x, low;\n"),
+			"{}",
+			bundled.css
+		);
+	}
+
+	#[test]
+	fn slash_star_in_an_address_without_quotes_does_not_start_a_comment() {
+		let dir = Dir::new("url-slash-star");
+		dir.write("a.css", "a{b:c}\n");
+		let entry = dir.write(
+			"main.css",
+			"@import url(https://example.com/*.css);\n@import 'a.css';\n",
+		);
+		let bundled = bundle(&entry, &[]).unwrap();
+		assert!(bundled.css.contains("a{b:c}"), "{}", bundled.css);
+		assert!(!bundled.css.contains("a.css"), "{}", bundled.css);
 	}
 
 	#[test]
@@ -1941,6 +2259,89 @@ mod tests {
 		// 	css(&dir, "main.css", &[]), // previous
 		// 	"@layer two, one;\n@layer one {\na{b:c}\n}\n\n@layer two {\nb{b:c}\n}\n\nx{y:z}\n" // previous
 		// ); // previous
+	}
+
+	/// The warnings of the bundle of `main.css`, whose files are `files`, with
+	/// the directory left out of the paths.
+	fn warnings_of(name: &str, files: &[(&str, &str)]) -> Vec<String> {
+		let dir = Dir::new(name);
+		dir.write("a.css", "a{b:c}\n");
+		dir.write("b.css", "b{b:c}\n");
+		for (file, text) in files {
+			dir.write(file, text);
+		}
+		bundle(&format!("{}/main.css", dir.0), &[])
+			.unwrap()
+			.warnings
+			.iter()
+			.map(|warning| warning.replace(&format!("{}/", dir.0), ""))
+			.collect()
+	}
+
+	#[test]
+	fn an_identifier_is_written_one_way() {
+		for (written, one) in [
+			(r"\61", "a"),
+			("\\31 x", "\\31 x"),
+			(r"\31", "\\31 "),
+			(r"\000031 x", "\\31 x"),
+			(r"tw\3a x", r"tw\:x"),
+			(r"tw\:x", r"tw\:x"),
+			("e\\ ", "e\\ "),
+			("\\-", "\\-"),
+			("-\\31", "-\\31 "),
+			("\u{540d}\\524d", "\u{540d}\u{524d}"),
+		] {
+			assert_eq!(canonical_ident(written), one, "{written}");
+		}
+		assert_eq!(
+			layer_names("\\31\r\nx"),
+			Some(vec![vec!["\\31 x".to_owned()]])
+		);
+		assert_eq!(layer_names("a\\\nb"), None);
+		assert_eq!(layer_names(r"a\/*x*/"), None);
+		assert_eq!(layer_names(r"\69 nitial"), None);
+		assert_eq!(
+			layer_names(r"\000031 x"),
+			Some(vec![vec!["\\31 x".to_owned()]])
+		);
+		assert_eq!(layer_parts("a . b"), ["a", "b"]);
+		assert_eq!(trim_ident(" e\\ "), "e\\ ");
+		assert_eq!(trim_ident("e\\\\ "), "e\\\\");
+		assert_eq!(layer_parts(r"a\\.b"), [r"a\\", "b"]);
+	}
+
+	#[test]
+	fn a_statement_in_the_wrong_case_after_a_rule_says_why_it_is_left_out() {
+		assert_eq!(
+			warnings_of(
+				"left-out-case",
+				&[("main.css", "x{y:z}\n@IMPORT 'a.css';\n")]
+			),
+			[
+				"main.css: @import statements must precede all other statements (besides @charset or empty @layer) and be consecutive: @IMPORT 'a.css';"
+			]
+		);
+	}
+
+	#[test]
+	fn a_left_out_statement_over_several_lines_is_reported_on_one_line() {
+		let found = warnings_of(
+			"left-out-lines",
+			&[(
+				"main.css",
+				"x{y:z}\n@import url('a.css')\n\tlayer(low);\n@import\r\n\n  foo;\n@import\x0Curl(b.css);\n@charset\r\"utf-8\";\n",
+			)],
+		);
+		assert_eq!(
+			found,
+			[
+				"main.css: @import statements must precede all other statements (besides @charset or empty @layer) and be consecutive: @import url('a.css') layer(low);",
+				"main.css: Unable to find uri in '@import foo;'",
+				"main.css: @import statements must precede all other statements (besides @charset or empty @layer) and be consecutive: @import url(b.css);",
+				"main.css: @charset must precede all other statements: @charset \"utf-8\";"
+			]
+		);
 	}
 
 	#[test]
@@ -2715,6 +3116,54 @@ mod tests {
 			body_layers("@layer y x {}\n@layer a .b;\n@media print { @layer b a{c:d} }\n"),
 			Vec::<(Chain, Vec<String>)>::new()
 		);
+	}
+
+	#[test]
+	fn the_names_of_an_at_layer_are_identifiers_joined_by_dots() {
+		let listed = |names: &[&[&str]]| {
+			Some(
+				names
+					.iter()
+					.map(|parts| parts.iter().map(|&p| p.to_owned()).collect::<Vec<_>>())
+					.collect::<Vec<_>>(),
+			)
+		};
+		assert_eq!(
+			layer_names(" a, b.c ,--1, -d "),
+			listed(&[&["a"], &["b", "c"], &["--1"], &["-d"]])
+		);
+		// An escape is part of the name, also of a `.`, a `,` or a space.
+		assert_eq!(
+			layer_names(r"tw\:x, a\.b.c\,d, \31 x, e\ "),
+			listed(&[&[r"tw\:x"], &[r"a\.b", r"c\,d"], &[r"\31 x"], &[r"e\ "]])
+		);
+		assert_eq!(
+			layer_names("a/**/./**/b/**/, /**/c/**/"),
+			listed(&[&["a", "b"], &["c"]])
+		);
+		for dropped in [
+			"",
+			"a b",
+			"a .b",
+			"a. b",
+			"a.",
+			".a",
+			"a,",
+			"a,,b",
+			"a:b",
+			"1a",
+			"-1",
+			"-",
+			"a/**/b",
+			"x, initial",
+			"Revert-Layer",
+			"inherit",
+			"unset",
+			"revert",
+			"a\\",
+		] {
+			assert_eq!(layer_names(dropped), None, "{dropped}");
+		}
 	}
 
 	#[test]
