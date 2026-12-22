@@ -34,7 +34,7 @@ use kd_jsonc::Value;
 pub mod binary;
 
 /// Bump when the format or the meaning of recorded data changes.
-pub const MANIFEST_VERSION: u64 = 5;
+pub const MANIFEST_VERSION: u64 = 6;
 
 /// Recorded as the hash of a dependency that could not be read.
 pub const MISSING_FILE_HASH: &str = "missing";
@@ -130,9 +130,50 @@ pub struct Entry {
 	/// Characters that became `?` inside `<script>` or `<style>` under Shift_JIS.
 	/// Kept so a cached page still feeds the aggregated Shift_JIS warning.
 	pub replaced_chars: Vec<char>,
+	/// What the includes of the page left to report, when there is anything. Boxed because
+	/// nearly every entry has none, and a site has as many entries as pages.
+	pub include_notes: Option<Box<IncludeNotes>>,
 	/// What of `data` the output depends on. Not part of `env`: a change to a key the
 	/// page never read must not rebuild it.
 	pub data: DataDeps,
+}
+
+/// What the includes of a page left to report. Kept in the manifest so a cached page
+/// still feeds the warnings that name the pages of each cause once.
+///
+/// # Example
+///
+/// ```
+/// assert_eq!(kd_build::IncludeNotes::boxed(Vec::new(), Vec::new()), None);
+/// let notes = kd_build::IncludeNotes::boxed(Vec::new(), vec!["/a.html".to_owned()]);
+/// assert_eq!(notes.unwrap().unexpanded, ["/a.html"]);
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IncludeNotes {
+	/// The messages of the includes that could not be read and were skipped.
+	pub failures: Vec<String>,
+	/// The paths of the `@include` comments that no preset expanded.
+	pub unexpanded: Vec<String>,
+}
+
+impl IncludeNotes {
+	/// The notes as an entry holds them: `None` when both lists are empty.
+	///
+	/// # Example
+	///
+	/// ```
+	/// let notes = kd_build::IncludeNotes::boxed(vec!["cannot include".to_owned()], Vec::new());
+	/// assert!(notes.is_some());
+	/// ```
+	#[must_use]
+	pub fn boxed(failures: Vec<String>, unexpanded: Vec<String>) -> Option<Box<IncludeNotes>> {
+		(!failures.is_empty() || !unexpanded.is_empty()).then(|| {
+			Box::new(IncludeNotes {
+				failures,
+				unexpanded,
+			})
+		})
+	}
 }
 
 /// The `data` keys a page that JavaScript renders depends on, with the hash of
@@ -352,6 +393,19 @@ impl Manifest {
 					("warnings".to_string(), Value::Array(warnings)),
 					("replacedChars".to_string(), Value::String(replaced)),
 				];
+				let notes = e.include_notes.as_deref();
+				for (name, list) in [
+					("includeFailures", notes.map(|n| &n.failures)),
+					("unexpandedIncludes", notes.map(|n| &n.unexpanded)),
+				] {
+					// Left out when there is nothing, as `data` is.
+					if let Some(list) = list.filter(|l| !l.is_empty()) {
+						fields.push((
+							name.to_string(),
+							Value::Array(list.iter().map(|s| Value::String(s.clone())).collect()),
+						));
+					}
+				}
 				if let Some(data) = data {
 					fields.push(("data".to_string(), data));
 				}
@@ -612,6 +666,7 @@ pub fn check_inputs(
 		deps,
 		warnings: entry.warnings.clone(),
 		replaced_chars: entry.replaced_chars.clone(),
+		include_notes: entry.include_notes.clone(),
 		data: entry.data.clone(),
 	})
 }
@@ -690,6 +745,7 @@ mod tests {
 				deps,
 				warnings: vec!["a warning".to_owned()],
 				replaced_chars: vec!['〜'],
+				include_notes: None,
 				data: DataDeps::None,
 			},
 		);
@@ -718,8 +774,11 @@ mod tests {
 		let m = sample();
 		assert_eq!(
 			m.to_json(),
+			// Behavior change: the manifest is version 6
+			r#"{"version":6,"entries":{"/out/index.html":{"inputPath":"/in/index.tsx","env":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","outputSize":456,"deps":{"/in/index.tsx":[123,1700000000,123456789,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"/in/optional.json":[0,0,0,"missing"]},"warnings":["a warning"],"replacedChars":"〜"}}}"#,
 			// Behavior change: the manifest is version 5
-			r#"{"version":5,"entries":{"/out/index.html":{"inputPath":"/in/index.tsx","env":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","outputSize":456,"deps":{"/in/index.tsx":[123,1700000000,123456789,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"/in/optional.json":[0,0,0,"missing"]},"warnings":["a warning"],"replacedChars":"〜"}}}"# // r#"{"version":4,"entries":{"/out/index.html":{"inputPath":"/in/index.tsx","env":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","outputSize":456,"deps":{"/in/index.tsx":[123,1700000000,123456789,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"/in/optional.json":[0,0,0,"missing"]},"warnings":["a warning"],"replacedChars":"〜"}}}"#, // previous
+			// r#"{"version":5,"entries":{"/out/index.html":{"inputPath":"/in/index.tsx","env":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","outputSize":456,"deps":{"/in/index.tsx":[123,1700000000,123456789,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"/in/optional.json":[0,0,0,"missing"]},"warnings":["a warning"],"replacedChars":"〜"}}}"#, // previous
+			// r#"{"version":4,"entries":{"/out/index.html":{"inputPath":"/in/index.tsx","env":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","outputSize":456,"deps":{"/in/index.tsx":[123,1700000000,123456789,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"/in/optional.json":[0,0,0,"missing"]},"warnings":["a warning"],"replacedChars":"〜"}}}"#, // previous
 		);
 		let root = temp_root("roundtrip");
 		let path = manifest_path(&format!("{root}/nested/cache"));
@@ -879,6 +938,7 @@ mod tests {
 			deps: map,
 			warnings: Vec::new(),
 			replaced_chars: Vec::new(),
+			include_notes: None,
 			data: DataDeps::None,
 		}
 	}

@@ -12,6 +12,7 @@ import { assertKnownOptions } from '../known-options.js';
 import { native } from '../native.js';
 import { RUNTIME_URL } from '../runtime-url.js';
 import { ESBUILD_VERSION, findEsbuildBinary } from '../scripts.js';
+import { showControlsByLine } from '../sync/terminal.js';
 
 import { createApp } from './app.js';
 import { close as closeServer, urlHost, listen, listenAddresses } from './listen.js';
@@ -113,7 +114,9 @@ export async function start(
 				write(`${line}\n`);
 			}
 		},
-		warn: (line) => write(`${styleText('yellow', `warning: ${line}`)}\n`),
+		// A warning quotes errors of the site's scripts, which must not drive the terminal.
+		warn: (line) =>
+			write(`${styleText('yellow', `warning: ${showControlsByLine(line)}`)}\n`),
 	});
 	await dataFiles.start();
 	const open = () =>

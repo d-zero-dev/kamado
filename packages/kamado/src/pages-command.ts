@@ -7,6 +7,7 @@ import type { PagesOptions } from './pages.js';
 
 import { checkOutName, writeOutFile } from './out-file.js';
 import { pagesJson } from './pages.js';
+import { showControls } from './sync/terminal.js';
 
 /** What the command needs from the process. */
 export interface PagesCommandIO {
@@ -76,7 +77,7 @@ export function pagesCommand(
 	// The warnings are in the map for the program that reads it; on the terminal they are
 	// what `build` shows them as, so that a conflict is not missed when the map goes to a file.
 	for (const warning of warnings) {
-		io.stderr(`warning: ${warning}\n`);
+		io.stderr(`warning: ${showControls(warning)}\n`);
 	}
 	const seconds = ((io.now() - started) / 1000).toFixed(1);
 	const pages = `${count.toLocaleString('en-US')} ${count === 1 ? 'page' : 'pages'}`;

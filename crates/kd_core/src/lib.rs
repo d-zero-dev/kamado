@@ -3422,6 +3422,323 @@ mod tests {
 		assert_eq!(run_build(&loaded).unwrap().warnings, Vec::<String>::new());
 	}
 
+	const INCLUDING: &str = "<!-- @include(/a.html) --><p>x</p>";
+
+	fn include_warnings(report: &Report) -> Vec<&str> {
+		report
+			.warnings
+			.iter()
+			.map(String::as_str)
+			.filter(|w| w.contains("@include") || w.contains("cannot include"))
+			.collect()
+	}
+
+	/// `inc/a.html`, `sub-inc/a.html` and a config whose base expands `includeComment`
+	/// from `inc` and whose overrides are `overrides`.
+	fn include_site(name: &str, pages: &[&str], overrides: &str) -> (Site, Loaded) {
+		let site = Site::new(name);
+		site.write("inc/a.html", "<b>main</b>");
+		site.write("sub-inc/a.html", "<b>sub</b>");
+		for page in pages {
+			site.write(page, INCLUDING);
+		}
+		let loaded = include_config(&site, overrides);
+		(site, loaded)
+	}
+
+	fn include_config(site: &Site, overrides: &str) -> Loaded {
+		site.config_raw(&format!(
+			r#"{{ "dir": {{ "input": "src", "output": "out" }}, "build": {{ "cacheDir": ".cache", "incremental": true }}, "html": {{ "includes": [ {{ "preset": "includeComment", "root": "inc" }} ], "overrides": [ {overrides} ] }} }}"#
+		))
+	}
+
+	fn incremental_build(loaded: &Loaded, targets: Vec<String>) -> Report {
+		build(
+			loaded,
+			&BuildOptions {
+				jobs: Some(1),
+				incremental: true,
+				targets,
+				..Default::default()
+			},
+		)
+		.unwrap()
+	}
+
+	const NO_INCLUDES: &str = r#"{ "pages": ["/none/**"], "includes": [] }"#;
+
+	fn not_expanded(input: &str, more: &str, pages: &str) -> String {
+		format!(
+			"{input}{more}: <!-- @include(/a.html) --> was not expanded: html.includes has no includeComment for {pages}"
+		)
+	}
+
+	#[test]
+	fn an_include_comment_that_nothing_expands_is_left_and_is_one_warning() {
+		let (site, loaded) = include_site(
+			"unexpanded",
+			&["src/index.html", "src/none/a.html", "src/none/b.html"],
+			NO_INCLUDES,
+		);
+		let expected = not_expanded(
+			&format!("{}/src/none/a.html", site.root),
+			" and 1 more page",
+			"these pages",
+		);
+		let first = incremental_build(&loaded, Vec::new());
+		assert!(site.read("out/index.html").contains("<b>main</b>"));
+		assert!(
+			site.read("out/none/a.html")
+				.contains("<!-- @include(/a.html) -->")
+		);
+		assert_eq!(include_warnings(&first), [expected.as_str()]);
+
+		// A build that finds everything cached repeats it.
+		let second = incremental_build(&loaded, Vec::new());
+		assert!(second.pages.iter().all(|p| p.status.as_str() == "cached"));
+		assert_eq!(include_warnings(&second), [expected.as_str()]);
+
+		// A build of targets counts only them.
+		let one = incremental_build(&loaded, vec![format!("{}/src/none/b.html", site.root)]);
+		assert_eq!(
+			include_warnings(&one),
+			[not_expanded(
+				&format!("{}/src/none/b.html", site.root),
+				"",
+				"this page"
+			)]
+		);
+	}
+
+	#[test]
+	fn a_preset_of_another_kind_leaves_an_include_comment_and_warns() {
+		let (site, loaded) = include_site(
+			"unexpanded-ssi",
+			&["src/ssi/a.html"],
+			r#"{ "pages": ["/ssi/**"], "includes": [ { "preset": "ssi" } ] }"#,
+		);
+		site.write("out/part.html", "<!-- @include(/nested.html) -->");
+		site.write("src/ssi/b.html", "<!--#include virtual=\"/part.html\" -->");
+		let report = incremental_build(&loaded, Vec::new());
+		assert_eq!(
+			include_warnings(&report),
+			[
+				not_expanded(&format!("{}/src/ssi/a.html", site.root), "", "this page"),
+				// The comment that an included file brought in.
+				not_expanded(&format!("{}/src/ssi/b.html", site.root), "", "this page")
+					.replace("/a.html) -->", "/nested.html) -->"),
+			]
+		);
+	}
+
+	#[test]
+	fn an_override_with_another_root_expands_and_rebuilds_with_its_file() {
+		let (site, loaded) = include_site(
+			"override-root",
+			&["src/index.html", "src/sub/a.html"],
+			r#"{ "pages": ["/sub/**"], "includes": [ { "preset": "includeComment", "root": "sub-inc" } ] }"#,
+		);
+		let first = incremental_build(&loaded, Vec::new());
+		assert!(site.read("out/index.html").contains("<b>main</b>"));
+		assert!(site.read("out/sub/a.html").contains("<b>sub</b>"));
+		assert_eq!(include_warnings(&first), Vec::<&str>::new());
+
+		site.write("sub-inc/a.html", "<b>sub two</b>");
+		let again = incremental_build(&loaded, Vec::new());
+		assert_eq!(
+			statuses(&again),
+			[("/", "cached"), ("/sub/a.html", "built")]
+		);
+		assert!(site.read("out/sub/a.html").contains("<b>sub two</b>"));
+	}
+
+	#[test]
+	fn giving_the_pages_an_include_comment_preset_ends_the_warning() {
+		let (site, loaded) = include_site("unexpanded-fixed", &["src/none/a.html"], NO_INCLUDES);
+		assert_eq!(
+			include_warnings(&incremental_build(&loaded, Vec::new())).len(),
+			1
+		);
+		let loaded = include_config(&site, "");
+		let fixed = incremental_build(&loaded, Vec::new());
+		assert_eq!(include_warnings(&fixed), Vec::<&str>::new());
+	}
+
+	#[test]
+	fn only_a_comment_that_an_include_comment_would_expand_is_warned_about() {
+		let (site, loaded) = include_site(
+			"unexpanded-not",
+			&[],
+			r#"{ "pages": ["**"], "includes": [], "rules": [ { "selector": "div", "action": "remove" } ] }"#,
+		);
+		site.write(
+			"src/a.html",
+			"<div><!-- @include(/a.html) --></div><script>'<!-- @include(/a.html) -->'</script><textarea><!-- @include(/a.html) --></textarea><!-- see @include(/a.html) -->",
+		);
+		assert_eq!(
+			include_warnings(&incremental_build(&loaded, Vec::new())),
+			Vec::<&str>::new()
+		);
+		// The override applied: nothing was expanded, and the rule took the `div`.
+		let out = site.read("out/a.html");
+		assert!(
+			!out.contains("<div") && !out.contains("<b>main</b>"),
+			"{out}"
+		);
+		assert!(out.contains("see @include(/a.html)"), "{out}");
+	}
+
+	#[test]
+	fn a_comment_that_a_rule_wrapped_is_warned_about_and_one_it_inserted_is_not() {
+		let (site, loaded) = include_site(
+			"unexpanded-rules",
+			&[],
+			r#"{ "pages": ["**"], "includes": [], "rules": [ { "selector": "p", "action": "wrap", "html": "<div>{{content}}</div>" }, { "selector": "i", "action": "insert", "position": "append", "html": "<!-- @include(/ruled.html) -->" } ] }"#,
+		);
+		site.write("src/a.html", "<p><!-- @include(/a.html) --></p><i></i>");
+		assert_eq!(
+			include_warnings(&incremental_build(&loaded, Vec::new())),
+			[not_expanded(
+				&format!("{}/src/a.html", site.root),
+				"",
+				"this page"
+			)]
+		);
+		assert!(site.read("out/a.html").contains("@include(/ruled.html)"));
+	}
+
+	#[test]
+	fn a_page_whose_dom_stage_is_skipped_still_warns_about_its_include_comment() {
+		let (site, loaded) = include_site(
+			"unexpanded-skipped",
+			&[],
+			r#"{ "pages": ["**"], "includes": [ { "preset": "ssi" } ], "onError": "silent" }"#,
+		);
+		site.write(
+			"src/a.html",
+			"<!--#include virtual=\"/../x.html\" --><!-- @include(/a.html) -->",
+		);
+		let report = incremental_build(&loaded, Vec::new());
+		// The stage did fail: the SSI comment it stopped at is still there.
+		assert!(site.read("out/a.html").contains("#include virtual"));
+		assert_eq!(
+			include_warnings(&report),
+			[not_expanded(
+				&format!("{}/src/a.html", site.root),
+				"",
+				"this page"
+			)]
+		);
+	}
+
+	#[test]
+	fn a_page_with_an_include_comment_preset_does_not_warn_when_its_dom_stage_is_skipped() {
+		let (site, loaded) = include_site(
+			"skipped-with-preset",
+			&[],
+			r#"{ "pages": ["**"], "includes": [ { "preset": "ssi" }, { "preset": "includeComment", "root": "inc" } ], "onError": "silent" }"#,
+		);
+		site.write(
+			"src/a.html",
+			"<!--#include virtual=\"/../x.html\" --><!-- @include(/a.html) -->",
+		);
+		let report = incremental_build(&loaded, Vec::new());
+		assert!(site.read("out/a.html").contains("#include virtual"));
+		assert_eq!(include_warnings(&report), Vec::<&str>::new());
+	}
+
+	#[test]
+	fn a_comment_in_a_template_or_brought_in_by_a_selector_include_is_warned_about() {
+		let (site, loaded) = include_site(
+			"unexpanded-places",
+			&[],
+			r#"{ "pages": ["**"], "includes": [ { "selector": "[data-include]", "attr": "data-include", "root": "parts" } ] }"#,
+		);
+		site.write("parts/p.html", "<!-- @include(/a.html) -->");
+		site.write("src/a.html", "<div data-include=\"/p.html\"></div>");
+		site.write(
+			"src/b.html",
+			"<template><!-- @include(/a.html) --></template>",
+		);
+		assert_eq!(
+			include_warnings(&incremental_build(&loaded, Vec::new())),
+			[not_expanded(
+				&format!("{}/src/a.html", site.root),
+				" and 1 more page",
+				"these pages"
+			)]
+		);
+	}
+
+	/// The build reads a touched file again, finds the same bytes and records the new
+	/// time: the entry it writes then has to keep what it had to report.
+	#[test]
+	fn a_page_that_was_only_touched_keeps_its_include_warnings() {
+		let (site, loaded) = include_site("unexpanded-touched", &["src/none/a.html"], NO_INCLUDES);
+		site.write("src/b.html", "<!-- @include(/nope.html) -->");
+		let loaded = {
+			drop(loaded);
+			include_config(
+				&site,
+				&format!(r#"{NO_INCLUDES}, {{ "pages": ["**"], "onError": "warning" }}"#),
+			)
+		};
+		let first = incremental_build(&loaded, Vec::new());
+		let expected = include_warnings(&first);
+		assert_eq!(expected.len(), 2, "{:?}", first.warnings);
+		for page in ["src/none/a.html", "src/b.html"] {
+			fs::File::options()
+				.write(true)
+				.open(format!("{}/{page}", site.root))
+				.unwrap()
+				.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+				.unwrap();
+		}
+		for _ in 0..2 {
+			let report = incremental_build(&loaded, Vec::new());
+			assert!(report.pages.iter().all(|p| p.status.as_str() == "cached"));
+			assert_eq!(include_warnings(&report), expected);
+		}
+	}
+
+	#[test]
+	fn a_page_that_misses_the_same_include_twice_is_counted_once() {
+		let site = Site::new("missing-include-twice");
+		site.write(
+			"src/a.html",
+			"<!-- @include(/nope.html) --><!-- @include(/nope.html) -->",
+		);
+		let loaded = site.config_raw(
+			r#"{ "dir": { "input": "src", "output": "out" }, "build": { "cacheDir": ".cache" }, "html": { "onError": "warning", "includes": [ { "preset": "includeComment", "root": "inc" } ] } }"#,
+		);
+		assert_eq!(
+			include_warnings(&incremental_build(&loaded, Vec::new())),
+			[format!(
+				"{root}/src/a.html: cannot include `/nope.html`: {root}/inc/nope.html: No such file",
+				root = site.root
+			)]
+		);
+	}
+
+	#[test]
+	fn a_missing_include_names_its_page_and_is_one_warning_for_the_pages() {
+		let site = Site::new("missing-include");
+		site.write("src/a.html", "<!-- @include(/nope.html) -->");
+		site.write("src/b.html", "<!-- @include(/nope.html) -->");
+		let loaded = site.config_raw(
+			r#"{ "dir": { "input": "src", "output": "out" }, "build": { "cacheDir": ".cache", "incremental": true }, "html": { "onError": "warning", "includes": [ { "preset": "includeComment", "root": "inc" } ] } }"#,
+		);
+		let expected = format!(
+			"{root}/src/a.html and 1 more page: cannot include `/nope.html`: {root}/inc/nope.html: No such file",
+			root = site.root
+		);
+		for status in ["built", "cached"] {
+			let report = incremental_build(&loaded, Vec::new());
+			assert!(report.pages.iter().all(|p| p.status.as_str() == status));
+			assert_eq!(include_warnings(&report), [expected.as_str()]);
+		}
+	}
+
 	#[test]
 	fn an_override_replaces_only_the_options_it_names_for_the_pages_it_matches() {
 		let site = Site::new("overrides");

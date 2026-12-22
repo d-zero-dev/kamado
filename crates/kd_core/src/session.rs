@@ -176,10 +176,30 @@ impl PageTimes {
 	}
 }
 
-/// A page result, its manifest entry, the warnings it raised and the
-/// characters that became `?` in it (warned once for all the pages that share
-/// them, by [`replaced_warnings`]).
-type Outcome = Result<(PageResult, Option<kd_build::Entry>, Vec<String>, Vec<char>), String>;
+/// What a page adds to the warnings that the report gathers over all pages.
+#[derive(Default)]
+struct PageNotes {
+	replaced_chars: Vec<char>,
+	includes: Option<Box<kd_build::IncludeNotes>>,
+}
+
+impl PageNotes {
+	fn of(entry: &kd_build::Entry) -> PageNotes {
+		PageNotes {
+			replaced_chars: entry.replaced_chars.clone(),
+			includes: entry.include_notes.clone(),
+		}
+	}
+
+	fn is_empty(&self) -> bool {
+		self.replaced_chars.is_empty() && self.includes.is_none()
+	}
+}
+
+/// A page result, its manifest entry, the warnings of the page alone and what it adds
+/// to the warnings that are written once for all the pages that share a cause (by
+/// [`gathered_warnings`]).
+type Outcome = Result<(PageResult, Option<kd_build::Entry>, Vec<String>, PageNotes), String>;
 
 /// An asset result, its manifest entry and the warnings it raised.
 type AssetOutcome = Result<(AssetResult, Option<kd_build::Entry>, Vec<String>), String>;
@@ -1460,13 +1480,13 @@ impl Prepared {
 		// Whether the manifest differs from the one on disk: an up-to-date build
 		// leaves it alone instead of writing the same tens of megabytes again.
 		let mut dirty = false;
-		// The characters that became `?`, by the index of their page in the report.
-		let mut replaced = Vec::new();
+		// The notes of the pages that have any, by the index of the page in the report.
+		let mut noted = Vec::new();
 		for outcome in results.into_iter().flatten() {
-			let (result, entry, warnings, chars) = outcome?;
+			let (result, entry, warnings, notes) = outcome?;
 			report.warnings.extend(warnings);
-			if !chars.is_empty() {
-				replaced.push((report.pages.len(), chars));
+			if !notes.is_empty() {
+				noted.push((report.pages.len(), notes));
 			}
 			match entry {
 				Some(entry) => {
@@ -1484,12 +1504,12 @@ impl Prepared {
 			}
 			report.pages.push(result);
 		}
-		let replaced_warnings = replaced_warnings(
-			replaced
+		let gathered = gathered_warnings(
+			noted
 				.iter()
-				.map(|(i, chars)| (report.pages[*i].input_path.as_str(), chars.as_slice())),
+				.map(|(i, notes)| (report.pages[*i].input_path.as_str(), notes)),
 		);
-		report.warnings.extend(replaced_warnings);
+		report.warnings.extend(gathered);
 		for outcome in asset_results.into_iter().flatten() {
 			let (result, entry, warnings) = outcome?;
 			report.warnings.extend(warnings);
@@ -1542,14 +1562,28 @@ fn finish_one(
 		meta: page.meta.clone(),
 	};
 	let render = match decision {
-		Decision::Virtual => return Ok((result(Status::Virtual), None, Vec::new(), Vec::new())),
-		Decision::Skipped => return Ok((result(Status::Skipped), None, Vec::new(), Vec::new())),
+		Decision::Virtual => {
+			return Ok((
+				result(Status::Virtual),
+				None,
+				Vec::new(),
+				PageNotes::default(),
+			));
+		}
+		Decision::Skipped => {
+			return Ok((
+				result(Status::Skipped),
+				None,
+				Vec::new(),
+				PageNotes::default(),
+			));
+		}
 		Decision::Cached { entry, refresh } => {
 			return Ok((
 				result(Status::Cached),
 				refresh.then(|| entry.clone()),
 				entry.warnings.clone(),
-				entry.replaced_chars.clone(),
+				PageNotes::of(entry),
 			));
 		}
 		Decision::Build { render } => render,
@@ -1593,14 +1627,85 @@ fn finish_one(
 		output_size: bytes.len() as u64,
 		deps,
 		warnings: out.warnings.clone(),
-		replaced_chars: replaced.clone(),
+		replaced_chars: replaced,
+		include_notes: kd_build::IncludeNotes::boxed(out.include_failures, out.unexpanded_includes),
 		data: if render.is_some() {
 			shared.data_hashes.deps_of(reads)
 		} else {
 			kd_build::DataDeps::None
 		},
 	};
-	Ok((result(status), Some(entry), out.warnings, replaced))
+	let notes = PageNotes::of(&entry);
+	Ok((result(status), Some(entry), out.warnings, notes))
+}
+
+/// The warnings that are one line for all the pages with the same cause: the characters
+/// Shift_JIS lost, the includes that could not be read and the `@include` comments that
+/// nothing expanded.
+fn gathered_warnings<'a>(
+	pages: impl IntoIterator<Item = (&'a str, &'a PageNotes)> + Clone,
+) -> Vec<String> {
+	let mut warnings = replaced_warnings(
+		pages
+			.clone()
+			.into_iter()
+			.map(|(path, notes)| (path, notes.replaced_chars.as_slice())),
+	);
+	let failures = pages.clone().into_iter().map(|(path, notes)| {
+		(
+			path,
+			notes.includes.as_deref().map_or(&[][..], |n| &n.failures),
+		)
+	});
+	warnings.extend(
+		by_cause(failures)
+			.into_iter()
+			.map(|(message, path, count)| format!("{}: {message}", pages_from(path, count - 1))),
+	);
+	let unexpanded = pages.into_iter().map(|(path, notes)| {
+		(
+			path,
+			notes.includes.as_deref().map_or(&[][..], |n| &n.unexpanded),
+		)
+	});
+	warnings.extend(by_cause(unexpanded).into_iter().map(|(include, path, count)| {
+		let these = if count == 1 { "this page" } else { "these pages" };
+		format!(
+			"{}: <!-- @include({include}) --> was not expanded: html.includes has no includeComment for {these}",
+			pages_from(path, count - 1)
+		)
+	}));
+	warnings
+}
+
+/// Each cause with the first page that has it and how many pages do, in the order the
+/// causes were first met.
+fn by_cause<'a, T: Eq + std::hash::Hash + 'a>(
+	pages: impl IntoIterator<Item = (&'a str, &'a [T])>,
+) -> Vec<(&'a T, &'a str, usize)> {
+	let mut found: Vec<(&T, &str, usize)> = Vec::new();
+	let mut at: HashMap<&T, usize> = HashMap::new();
+	for (input_path, causes) in pages {
+		for cause in causes {
+			match at.get(cause) {
+				Some(&i) => found[i].2 += 1,
+				None => {
+					at.insert(cause, found.len());
+					found.push((cause, input_path, 1));
+				}
+			}
+		}
+	}
+	found
+}
+
+/// The first page of a warning and how many more there are.
+fn pages_from(input_path: &str, more_pages: usize) -> String {
+	match more_pages {
+		0 => input_path.to_owned(),
+		1 => format!("{input_path} and 1 more page"),
+		n => format!("{input_path} and {n} more pages"),
+	}
 }
 
 /// The warnings for characters that Shift_JIS cannot hold and that became `?` inside
@@ -1614,36 +1719,18 @@ fn finish_one(
 /// the order of `pages`) and how many more there are; the warnings are in the order the
 /// characters were first met.
 fn replaced_warnings<'a>(pages: impl IntoIterator<Item = (&'a str, &'a [char])>) -> Vec<String> {
-	// The character, its first page and how many pages.
-	let mut found: Vec<(char, &str, usize)> = Vec::new();
-	let mut at: HashMap<char, usize> = HashMap::new();
-	for (input_path, chars) in pages {
-		for &c in chars {
-			match at.get(&c) {
-				Some(&i) => found[i].2 += 1,
-				None => {
-					at.insert(c, found.len());
-					found.push((c, input_path, 1));
-				}
-			}
-		}
-	}
-	found
+	by_cause(pages)
 		.into_iter()
-		.map(|(c, input_path, count)| replaced_warning(input_path, count - 1, c))
+		.map(|(&c, input_path, count)| replaced_warning(input_path, count - 1, c))
 		.collect()
 }
 
 /// One warning of [`replaced_warnings`]: the first page, how many more pages
 /// lost the character, and the character.
 fn replaced_warning(input_path: &str, more_pages: usize, c: char) -> String {
-	let pages = match more_pages {
-		0 => String::new(),
-		1 => " and 1 more page".to_owned(),
-		n => format!(" and {n} more pages"),
-	};
 	format!(
-		"{input_path}{pages}: Shift_JIS has no U+{:04X}; written as '?' inside <script> or <style>",
+		"{}: Shift_JIS has no U+{:04X}; written as '?' inside <script> or <style>",
+		pages_from(input_path, more_pages),
 		u32::from(c)
 	)
 }
@@ -1738,6 +1825,7 @@ fn finish_asset(shared: &Shared, i: usize, script: Option<&ScriptOutput>) -> Ass
 		deps: built.deps,
 		warnings: warnings.clone(),
 		replaced_chars: Vec::new(),
+		include_notes: None,
 		data: kd_build::DataDeps::None,
 	});
 	Ok((result(status), entry, warnings))

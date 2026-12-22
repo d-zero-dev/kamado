@@ -2,6 +2,8 @@ import type { BuildReport } from './build.js';
 
 import { styleText } from 'node:util';
 
+import { showControls } from './sync/terminal.js';
+
 /**
  * Formats a build report for the terminal: one line per page and asset when
  * verbose, the warnings, then the totals by status (pages and assets counted
@@ -39,7 +41,8 @@ export function summarize(report: BuildReport, verbose: boolean): string {
 		}
 	}
 	for (const warning of report.warnings) {
-		lines.push(styleText('yellow', `warning: ${warning}`));
+		// It quotes names and text of the site's files, which must not drive the terminal.
+		lines.push(styleText('yellow', `warning: ${showControls(warning)}`));
 	}
 	lines.push(
 		styleText('green', `Build completed in ${(report.elapsedMs / 1000).toFixed(2)}s`) +
