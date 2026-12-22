@@ -117,6 +117,13 @@ describe('pagesCommand', () => {
 		expect(stderr.at(-1)).toBe('Listed 0 pages in 0.0s\n');
 	});
 
+	// The same form as `build` writes a warning in.
+	test('spells out the control characters of a warning of the plan', () => {
+		pagesJson.mockReturnValue(listOf(1, [`a${String.fromCodePoint(27)}[2J\nb`]));
+		pagesCommand('/s/kamado.config.jsonc', { incremental: false }, io());
+		expect(stderr).toContain('warning: a\\x1B[2J\\nb\n');
+	});
+
 	test('tells that it is reading before the plan, which does not give the terminal back', () => {
 		pagesJson.mockImplementation(() => {
 			expect(stderr).toEqual(['Reading pages...\n']);
