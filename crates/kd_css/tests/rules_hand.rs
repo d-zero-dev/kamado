@@ -148,3 +148,8 @@ fn a_property_that_mdn_data_no_longer_lists_keeps_having_its_value_rewritten() {
 		("a{input-security:RED}", "a{input-security:red}"),
 	]);
 }
+
+#[test]
+fn the_value_of_text_autospace_size_is_rewritten() {
+	common::check_all(&[("a{text-autospace-size:0.50}", "a{text-autospace-size:.5}")]);
+}
