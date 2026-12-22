@@ -3,16 +3,23 @@
  * A first pass of Pug to TSX for a migration to kamado v3 (docs/v3/MIGRATION.md).
  *
  * ```sh
- * node scripts/pug-to-tsx.mjs <project> <out> [libs dir, default <project>/__assets/_libs] [--pretty] [--pages=<dir>] [--skip=<text>]... [--include-comment=<root>]
+ * node scripts/pug-to-tsx.mjs <project> <out> [libs dir, default <project>/__assets/_libs] [--pretty] [--pages=<dir>] [--skip=<text>]... [--include-comment=<root>] [--copy=<path>]...
  * ```
  *
- * An `include` of a file that is not Pug is written with `html()`: one of the data
- * directory reads its value of `props.data`, and any other is copied in as it is on the
- * day of the conversion (a `warning:` says that a later edit of it does not reach the
- * output). `--include-comment=<root>` (from the project) writes
- * `<!-- @include(/<path from root>) -->` for a file under `<root>` instead, which the
- * `includeComment` preset of `html.includes` with the same root reads at each build. A
- * file of the data directory reads `props.data` even under `<root>`.
+ * An `include` of a file that is not Pug is written with `html()`: a `.html`, `.htm` or
+ * `.txt` right in the data directory reads its value of `props.data`. For any other, `--include-comment=<root>`
+ * (given once; from the project, `.` for the project itself) writes
+ * `<!-- @include(/<path from root>) -->` for a file under `<root>`, which the
+ * `includeComment` preset of `html.includes` with the same root reads at each build.
+ * `--copy=<path>` (a file or a directory that exists, from the project, repeatable) copies
+ * a file in as it is on the day of the conversion, with a `warning:`, and wins over the
+ * root. The last line of the output counts the files copied in. A run fails and writes
+ * nothing when an include of such a file is neither: a copy would not follow a later edit
+ * of the file. It fails too when the file does not exist, and when the `@include` would be
+ * in an element whose content is read as text (`script`, `style`, `title`, `textarea`,
+ * `xmp`, or a tag whose name the build decides; also between lines of HTML such as
+ * `| <script>` or a conditional comment), where a build does not expand it, and for
+ * an include with a filter (`include:markdown`), which is not applied.
  *
  * `--pretty` writes out the white space that Pug's `pretty` puts between tags
  * (a line break before a tag that is not inline and before the closing tag of
@@ -94,35 +101,58 @@ const PAGES_DIR = flagValues('pages').at(-1) ?? 'htdocs';
 const SKIPS = flagValues('skip');
 // The `root` of the includeComment preset of the project: an include of a file under it
 // becomes an @include, which a build reads each time.
-const includeRootFlag = flagValues('include-comment').at(-1);
+const includeRootFlags = flagValues('include-comment');
+const includeRootFlag = includeRootFlags.at(-1);
 const INCLUDE_ROOT =
 	includeRootFlag === undefined
 		? undefined
 		: path.resolve(srcRoot ?? '', includeRootFlag);
+// What may be copied in, though a later edit of it does not reach the output.
+const copyFlags = flagValues('copy');
+const COPIES = copyFlags.map((value) => path.resolve(srcRoot ?? '', value));
+const isCopy = (abs) =>
+	COPIES.some((copy) => abs === copy || abs.startsWith(copy + path.sep));
 const inPages = (file) => file.includes(`${path.sep}${PAGES_DIR}${path.sep}`);
 if (!srcRoot || !outRoot) {
 	console.error(
-		'usage: node scripts/pug-to-tsx.mjs <project> <out> [libs dir] [--pretty] [--pages=<dir>] [--skip=<text>]... [--include-comment=<root>]',
+		'usage: node scripts/pug-to-tsx.mjs <project> <out> [libs dir] [--pretty] [--pages=<dir>] [--skip=<text>]... [--include-comment=<root>] [--copy=<path>]...',
 	);
 	process.exit(1);
 }
 // A flag that takes a value is written with `=`: without it, the value would be read as
 // the libs directory, and the flag ignored.
-for (const name of ['pages', 'skip', 'include-comment']) {
+for (const name of ['pages', 'skip', 'include-comment', 'copy']) {
 	if (process.argv.slice(2).includes(`--${name}`)) {
 		console.error(`--${name} takes its value after "=" (--${name}=<value>)`);
 		process.exit(1);
 	}
 }
-// The root is a directory inside of the project: an empty value or `.` would make the
-// project itself the root, and every include an @include that no preset of it reads.
+// The build reads every @include from the root of one preset: with a second one, a file
+// under it would be left out of the page without a word.
+if (includeRootFlags.length > 1) {
+	console.error(
+		'--include-comment is given more than once: the build reads every @include from one root, so name one directory that is a parent of all of them',
+	);
+	process.exit(1);
+}
+for (const [index, copy] of COPIES.entries()) {
+	// An empty value would be the project, and allow every copy.
+	if (copyFlags[index] === '' || !existsSync(copy)) {
+		console.error(
+			`--copy=${copyFlags[index]}: name a file or a directory that exists, from the project`,
+		);
+		process.exit(1);
+	}
+}
+// The root is a directory of the project, or the project itself. An empty value is a
+// mistake (an unset variable), not a choice of the project.
 const rootFromProject =
 	INCLUDE_ROOT === undefined
 		? undefined
 		: path.relative(path.resolve(srcRoot), INCLUDE_ROOT);
 if (
 	rootFromProject !== undefined &&
-	(rootFromProject === '' ||
+	(includeRootFlag === '' ||
 		rootFromProject === '..' ||
 		rootFromProject.startsWith(`..${path.sep}`) ||
 		path.isAbsolute(rootFromProject) ||
@@ -192,6 +222,116 @@ const EACH_OF = `function _eachOf(source: any): [any, any][] {
 const JSX_ATTRIBUTE_NAME = /^[A-Z_][\w-]*(?::[A-Z_][\w-]*)?$/i;
 // What the converter leaves to the reader, printed after the count of files.
 const warnings = new Set();
+// The warnings of the copies, which only a run that writes its output has made.
+const copyWarnings = new Set();
+// Includes of files that are not Pug which would be stale or lost in the output: any of
+// them fails the run, and nothing is written.
+const refused = new Set();
+// The elements whose content the parser of the build reads as text: a comment in one is
+// not a comment, so an @include there is not expanded.
+const TEXT_ELEMENTS = new Set('script style title textarea xmp'.split(' '));
+// What is rendered where, to find an @include that reaches a text element through another
+// component. A unit is what a Pug file writes besides its mixins, one mixin of it, or the
+// content it gives to a `block` (of a layout, or of a mixin it calls). Which element that
+// content is in is known only when every file is converted (`reachedByText`).
+const mixinUnit = (file, name) => `${path.resolve(file)}\0${name}`;
+// unit -> the units it renders
+const renders = new Map();
+// The units rendered in a text element.
+const inText = new Set();
+// unit -> the files it writes an @include of
+const atIncludes = new Map();
+// The files that are copied in; a comment with the index of one marks its text in the code
+const copies = [];
+const addTo = (map, key, value) => map.set(key, (map.get(key) ?? new Set()).add(value));
+/**
+ * Follows the lines of HTML that a template writes as text (`| <script>`, a conditional
+ * comment): what comes between the one that opens an element read as text, or a comment,
+ * and the one that closes it is in it, as in a tag.
+ * @param text
+ * @param ctx
+ */
+function trackRawText(text, ctx) {
+	for (const [token, slash, name] of text.matchAll(/<!--|-->|<(\/?)([a-z]+)\b/gi)) {
+		if (ctx.raw === undefined) {
+			const opened = token === '<!--' ? '-->' : name?.toLowerCase();
+			if (opened === '-->' || (!slash && TEXT_ELEMENTS.has(opened))) {
+				ctx.raw = opened;
+				ctx.text++;
+			}
+		} else if (
+			ctx.raw === '-->' ? token === '-->' : slash && name?.toLowerCase() === ctx.raw
+		) {
+			ctx.raw = undefined;
+			ctx.text--;
+		}
+	}
+}
+/**
+ * Records that the component being written renders another unit.
+ * @param ctx the context of the component
+ * @param unit
+ */
+function renderUnit(ctx, unit) {
+	addTo(renders, ctx.unit, unit);
+	if (ctx.text > 0) inText.add(unit);
+}
+/**
+ * The reason line of an include that fails the run.
+ * @param unit the unit that includes the file
+ * @param abs the file
+ * @param why what follows the name of the file
+ */
+function refuse(unit, abs, why) {
+	const from = path.relative(srcRoot, unit.split('\0')[0]);
+	const name = path.relative(srcRoot, abs);
+	refused.add(`${from}: ${name} ${why(name)}`);
+}
+const readAsText = (name) =>
+	`is included in an element whose content is read as text (${[...TEXT_ELEMENTS].join(', ')}, or a tag whose name the build decides), where an @include is not expanded: copy it in with --copy=${name}`;
+// Where a `block` is written: `{ unit, name, text }`, `name` empty for that of a mixin
+const blockSites = [];
+// The content given to a block: `{ unit, name, of }`, `of` being the layout or the mixin
+const blockContents = [];
+// unit -> the contents written in it for the mixins it calls
+const callContents = new Map();
+/**
+ * The units a unit leads to.
+ * @param unit
+ * @param edges unit -> units
+ */
+function closureOf(unit, edges) {
+	const found = new Set([unit]);
+	for (const u of found) for (const next of edges.get(u) ?? []) found.add(next);
+	return found;
+}
+/**
+ * The units whose output ends up in a text element: those rendered in one, those a unit
+ * among them renders, and the content of a block that is written in one.
+ */
+function reachedByText() {
+	const reached = new Set(inText);
+	for (let size = -1; size !== reached.size;) {
+		size = reached.size;
+		for (const unit of reached) {
+			for (const next of renders.get(unit) ?? []) reached.add(next);
+		}
+		for (const { unit, name, of } of blockContents) {
+			// A block of a mixin is in its own body; a named one in anything the layout renders.
+			const scope = closureOf(of, name === '' ? callContents : renders);
+			const written = blockSites.some(
+				(site) =>
+					site.name === name &&
+					scope.has(site.unit) &&
+					(site.text || reached.has(site.unit)),
+			);
+			if (written) reached.add(unit);
+		}
+	}
+	return reached;
+}
+// The TSX of each file, written when no include is refused.
+const outputs = new Map();
 // Props React spells in camel case that its own table does not list.
 const propOf = new Map([
 	['charset', 'charSet'],
@@ -566,6 +706,9 @@ function component(name) {
 function newContext(file) {
 	return {
 		file,
+		unit: path.resolve(file),
+		// How many elements read as text the walk is in.
+		text: 0,
 		declared: new Set(),
 		used: new Set(),
 		imports: new Map(),
@@ -1253,6 +1396,7 @@ function convertFile(file) {
 			for (const [componentName, pre] of variants) {
 				const ctx = newContext(file);
 				ctx.pre = pre;
+				ctx.unit = mixinUnit(file, component(def.name));
 				for (const n of constants) ctx.declared.add(n);
 				for (const [k, v] of top.mixins) ctx.mixins.set(k, v);
 				for (const [k, v] of top.named) ctx.named.set(k, v);
@@ -1392,8 +1536,7 @@ function convertFile(file) {
 				'\n',
 		);
 	}
-	mkdirSync(path.dirname(outFile), { recursive: true });
-	writeFileSync(outFile, text);
+	outputs.set(outFile, text);
 	return info;
 }
 
@@ -1427,6 +1570,7 @@ function mixinComponents(file, defs, page, wantsPre, contexts, inner = new Set()
 		for (const [componentName, pre] of variants) {
 			const mixCtx = newContext(file);
 			mixCtx.pre = pre;
+			mixCtx.unit = mixinUnit(file, component(def.name));
 			mixCtx.mixins = page.mixins;
 			// A mixin of a file the page includes is imported by the page's module.
 			for (const [spec, names] of page.named) mixCtx.named.set(spec, names);
@@ -1531,7 +1675,7 @@ function convertChild(file, ast, extended) {
 		.replace(/\.pug$/, '.tsx');
 	if (!spec.startsWith('.')) spec = `./${spec}`;
 	ctx.imports.set(parentName, spec);
-
+	renderUnit(ctx, path.resolve(parent));
 	// Mixins written in the page are components of the same module: those at the top,
 	// and those inside its blocks.
 	const inner = innerMixins(ast.nodes);
@@ -1578,11 +1722,23 @@ function convertChild(file, ast, extended) {
 		const given = [...pageCtx.declared];
 		const slots = [];
 		for (const n of blocks.filter((b) => b.name !== 'vars')) {
+			const unit = pageCtx.unit;
+			const content = `${unit}\0slot:${n.name}`;
+			renderUnit(pageCtx, content);
+			blockContents.push({ unit: content, name: n.name, of: path.resolve(parent) });
+			pageCtx.unit = content;
 			slots.push(
 				`\t\t\t${JSON.stringify(n.name)}: (\n${block(n.nodes, pageCtx, 4)}\n\t\t\t)`,
 			);
+			pageCtx.unit = unit;
 		}
-		const body = `\t\t<${parentName} {...props}${given.length > 0 ? ` {...{ ${given.join(', ')} }}` : ''} slots={{\n${slots.join(',\n')},\n\t\t}} />`;
+		// A file that extends this one gives its blocks in `props.slots`: they win over
+		// those of this file, and so do the values of its `vars`.
+		const vars = given.length > 0 ? `{ ${given.join(', ')} }` : undefined;
+		if (vars) slots.unshift(`\t\t\tvars: ${vars}`);
+		slots.push('\t\t\t...(props as any).slots');
+		const passed = vars ? ` {...${vars}} {...(props as any).slots?.vars}` : '';
+		const body = `\t\t<${parentName} {...props}${passed} slots={{\n${slots.join(',\n')},\n\t\t}} />`;
 		return componentText(pageCtx, name, body, exported, []);
 	});
 	assertNoImportedTwin(inner, contexts);
@@ -1930,6 +2086,7 @@ function node(n, ctx, depth) {
 			return [];
 		}
 		case 'Text': {
+			trackRawText(n.val, ctx);
 			const t = n.val;
 			if (/</.test(t)) {
 				// A line of HTML written in the template (`<meta ...>`, `<!--#include ...-->`).
@@ -2004,12 +2161,16 @@ function node(n, ctx, depth) {
 			}
 			const sensitive = n.name === 'pre' || n.name === 'textarea';
 			if (sensitive) ctx.pre = (ctx.pre ?? 0) + 1;
+			const asText = TEXT_ELEMENTS.has(n.name.toLowerCase());
+			if (asText) ctx.text++;
 			const parts = children(kids, ctx, depth + 1);
+			if (asText) ctx.text--;
 			if (sensitive) ctx.pre -= 1;
 			if (tail) parts.push(`${indent(depth + 1)}{"\\n"}`);
 			return [...lead, `${pad}<${open}>`, ...parts, `${pad}</${n.name}>`];
 		}
 		case 'NamedBlock': {
+			blockSites.push({ unit: ctx.unit, name: n.name, text: ctx.text > 0 });
 			// In a layout: a block of code gives defaults for what a page passes, any
 			// other block is what the page puts in `slots`, or the default.
 			if (n.nodes.length > 0 && n.nodes.every((k) => k.type === 'Code' && !k.buffer)) {
@@ -2038,7 +2199,10 @@ function node(n, ctx, depth) {
 			// `#{tag}`: a component whose type is the string in a variable; the
 			// runtime accepts a string type as React does.
 			const expr = use(n.expr, ctx);
+			// The name is known only at the build, and may be that of an element read as text.
+			ctx.text++;
 			const inner = node({ ...n, type: 'Tag', name: 'DynTag' }, ctx, depth + 2);
+			ctx.text--;
 			return [
 				`${pad}{(() => {`,
 				`${pad}\tconst DynTag: any = ${expr};`,
@@ -2114,6 +2278,7 @@ function node(n, ctx, depth) {
 				? path.join(libs, p)
 				: path.resolve(path.dirname(ctx.file), p);
 			const info = convertFile(abs);
+			renderUnit(ctx, path.resolve(abs));
 			if (info.mixins.length > 0) {
 				// A file of mixins is imported by name, and renders nothing where it is included.
 				const toOut = (f) =>
@@ -2172,32 +2337,69 @@ function node(n, ctx, depth) {
 				? path.join(libs, p)
 				: path.resolve(path.dirname(ctx.file), p);
 			ctx.rt.add('html');
-			const dataDir = path.join(libs, 'data') + path.sep;
-			if (abs.startsWith(dataDir)) {
+			const file = path.resolve(abs);
+			if (!existsSync(file)) {
+				refuse(ctx.unit, file, () => 'does not exist');
+				return [];
+			}
+			// Neither an @include nor a copy would run a filter (`include:markdown`).
+			if (n.filters?.length > 0) {
+				const names = n.filters.map((f) => `:${f.name}`).join(' ');
+				refuse(
+					ctx.unit,
+					file,
+					() =>
+						`is included with a filter (${names}), which is not applied: write it by hand`,
+				);
+				return [];
+			}
+			// Only a text file right in the data directory is its text in `data` (RFC section
+			// 3.2): any other file of it is a file like the rest.
+			if (
+				path.dirname(file) === path.resolve(libs, 'data') &&
+				!path.basename(file).startsWith('.') &&
+				['.html', '.htm', '.txt'].includes(path.extname(file))
+			) {
 				const key = path.basename(abs, path.extname(abs));
 				return [`${pad}{html((props.data as any)[${JSON.stringify(key)}])}`];
 			}
 			// The preset reads a path that starts with `/` from its root.
 			// The project may be named by a relative path (`.`): both sides are absolute.
-			if (
-				INCLUDE_ROOT !== undefined &&
-				path.resolve(abs).startsWith(INCLUDE_ROOT + path.sep)
-			) {
-				const fromRoot = path
-					.relative(INCLUDE_ROOT, path.resolve(abs))
-					.split(path.sep)
-					.join('/');
+			const underRoot =
+				INCLUDE_ROOT !== undefined && file.startsWith(INCLUDE_ROOT + path.sep);
+			if (isCopy(file)) {
+				// The TSX keeps the text of the day of the conversion.
+				let why =
+					'--include-comment=<root> writes an @include of the includeComment preset instead';
+				if (INCLUDE_ROOT !== undefined) {
+					why = underRoot
+						? '--copy names it'
+						: 'it is not under the root of --include-comment';
+				}
+				copyWarnings.add(
+					`${path.relative(srcRoot, ctx.file)}: the text of ${path.relative(srcRoot, abs)} is copied in, and a later edit of it does not reach the output (${why})`,
+				);
+				const mark = `/*kdcopy:${copies.push(file) - 1}*/`;
+				return [`${pad}{html(${mark}${JSON.stringify(readFileSync(abs, 'utf8'))})}`];
+			}
+			if (ctx.text > 0) {
+				refuse(ctx.unit, file, readAsText);
+				return [];
+			}
+			if (underRoot) {
+				addTo(atIncludes, ctx.unit, file);
+				const fromRoot = path.relative(INCLUDE_ROOT, file).split(path.sep).join('/');
 				return [`${pad}{html(${JSON.stringify(`<!-- @include(/${fromRoot}) -->`)})}`];
 			}
-			// Anything else is copied in: the TSX keeps the text of the day of the conversion.
-			warnings.add(
-				`${path.relative(srcRoot, ctx.file)}: the text of ${path.relative(srcRoot, abs)} is copied in, and a later edit of it does not reach the output (${
-					INCLUDE_ROOT === undefined
-						? '--include-comment=<root> writes an @include of the includeComment preset instead'
-						: 'it is not under the root of --include-comment'
-				})`,
-			);
-			return [`${pad}{html(${JSON.stringify(readFileSync(abs, 'utf8'))})}`];
+			refuse(ctx.unit, file, (name) => {
+				const copy = `copy it in with --copy=${name}`;
+				// No root reaches out of the project.
+				if (name.startsWith('..')) return `is outside of the project: ${copy}`;
+				return INCLUDE_ROOT === undefined
+					? `would be copied in as it is today: name a root with --include-comment=<root>, or ${copy}`
+					: `is not under the root of --include-comment: name a parent of both as the root, or ${copy}`;
+			});
+			return [];
 		}
 		case 'Mixin': {
 			// A definition is a component of the module (`innerMixins`): it writes nothing here.
@@ -2270,10 +2472,19 @@ function node(n, ctx, depth) {
 					importPre(ctx, spec, tag);
 				}
 			}
+			renderUnit(ctx, mixinUnit(mixin.file, mixin.name));
 			const open = `${tag} {...props}${passed ? ' ' + passed : ''}`;
 			if (n.block && n.block.nodes.length > 0) {
 				// The block of the call is what the mixin's `block` writes.
+				const caller = ctx.unit;
+				const of = mixinUnit(mixin.file, mixin.name);
+				const content = `${caller}\0block:${of}:${ctx.text > 0}`;
+				renderUnit(ctx, content);
+				addTo(callContents, caller, content);
+				blockContents.push({ unit: content, name: '', of });
+				ctx.unit = content;
 				const inner = children(n.block.nodes, ctx, depth + 1);
+				ctx.unit = caller;
 				return [`${pad}<${open}>`, ...inner, `${pad}</${tag}>`];
 			}
 			return [`${pad}<${open} />`];
@@ -2290,6 +2501,7 @@ function node(n, ctx, depth) {
 			return [`${pad}{html((props as any).data[${JSON.stringify(n.name)}])}`];
 		}
 		case 'MixinBlock': {
+			blockSites.push({ unit: ctx.unit, name: '', text: ctx.text > 0 });
 			return [`${pad}{(props as any).children}`];
 		}
 		default: {
@@ -2316,8 +2528,9 @@ walkDir(path.join(srcRoot, '__assets'), (f) => {
 	try {
 		convertFile(f);
 	} catch (error) {
-		// A file nothing includes may be broken (an include of a file that is not
-		// there): it is reported, and a page that fails fails the run.
+		// A file nothing includes may be broken: it is reported, and a page that fails fails
+		// the run. An include that is refused is not such a failure: it fails the run from
+		// any file (`--skip` leaves the file out).
 		converted.delete(f);
 		failures.push([f, error.message.split('\n')[0]]);
 	}
@@ -2472,27 +2685,62 @@ function rewriteFrontMatterLayout(f) {
 	const end = bom + line.index + line[0].length - line[1].length;
 	writeLayoutCopy(f, line[2], text.slice(0, end - 4) + text.slice(end));
 }
-walkDir(path.join(srcRoot, '__assets'), (f) => {
-	if (SKIPS.some((text) => f.includes(text))) return;
-	switch (path.extname(f)) {
-		case '.json': {
-			rewriteSidecarLayout(f);
-			break;
-		}
-		case '.html': {
-			rewriteFrontMatterLayout(f);
-			break;
-		}
+// An include in a text element may be in another component than the element: what each unit
+// in one renders is in it too.
+for (const unit of reachedByText()) {
+	for (const file of atIncludes.get(unit) ?? []) refuse(unit, file, readAsText);
+}
+const printFailures = () => {
+	for (const warning of warnings) console.log(`warning: ${warning}`);
+	for (const [f, message] of failures)
+		console.log(`not converted: ${path.relative(srcRoot, f)}: ${message}`);
+};
+/** Writes the output and says what was done. */
+function writeOutput() {
+	// A copy counts when an output has it: a mixin that nothing calls is left out.
+	const copied = new Set();
+	for (const [file, text] of outputs) {
+		mkdirSync(path.dirname(file), { recursive: true });
+		writeFileSync(
+			file,
+			text.replaceAll(/\/\*kdcopy:(\d+)\*\//g, (_, index) => {
+				copied.add(copies[index]);
+				return '';
+			}),
+		);
 	}
-});
-// The pages use `<html static>` and may use `command` / `commandfor`: the types of
-// @types/react do not know them, so they are declared next to the pages.
-const declarations = path.join(outRoot, '__assets', 'kamado-jsx.d.ts');
-mkdirSync(path.dirname(declarations), { recursive: true });
-writeFileSync(declarations, jsxDeclarations());
-console.log([...converted].length, 'files converted');
-for (const rel of layoutRewritten) console.log(`layout rewritten: ${rel}`);
-for (const warning of warnings) console.log(`warning: ${warning}`);
-for (const [f, message] of failures)
-	console.log(`not converted: ${path.relative(srcRoot, f)}: ${message}`);
-if (failures.some(([f]) => inPages(f))) process.exitCode = 1;
+	walkDir(path.join(srcRoot, '__assets'), (f) => {
+		if (SKIPS.some((text) => f.includes(text))) return;
+		switch (path.extname(f)) {
+			case '.json': {
+				rewriteSidecarLayout(f);
+				break;
+			}
+			case '.html': {
+				rewriteFrontMatterLayout(f);
+				break;
+			}
+		}
+	});
+	// The pages use `<html static>` and may use `command` / `commandfor`: the types of
+	// @types/react do not know them, so they are declared next to the pages.
+	const declarations = path.join(outRoot, '__assets', 'kamado-jsx.d.ts');
+	mkdirSync(path.dirname(declarations), { recursive: true });
+	writeFileSync(declarations, jsxDeclarations());
+	console.log([...converted].length, 'files converted');
+	for (const rel of layoutRewritten) console.log(`layout rewritten: ${rel}`);
+	for (const warning of copyWarnings) console.log(`warning: ${warning}`);
+	printFailures();
+	console.log(`copies of files that are not Pug: ${copied.size}`);
+}
+if (refused.size > 0) {
+	printFailures();
+	for (const line of refused) console.log(`refused: ${line}`);
+	console.log(
+		'nothing is written: an include above would be stale or lost in the output',
+	);
+	process.exitCode = 1;
+} else {
+	writeOutput();
+	if (failures.some(([f]) => inPages(f))) process.exitCode = 1;
+}

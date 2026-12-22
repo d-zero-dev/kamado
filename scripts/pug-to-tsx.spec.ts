@@ -1192,7 +1192,12 @@ html
 			};
 
 			test('copies the text in and says that a later edit of the file does not reach the output', () => {
-				const { said, page } = convertWith('raw-copied', []);
+				// Behavior change: a copy is made only of what --copy names
+				// const { said, page } = convertWith('raw-copied', []); // previous
+				const { said, page } = convertWith('raw-copied', [
+					'--copy=__assets/_libs/component',
+					'--copy=__assets/outside.html',
+				]);
 				expect(page).toContain(
 					`{html(${JSON.stringify('<div class="frag">a</div>\n')})}`,
 				);
@@ -1209,8 +1214,11 @@ html
 			});
 
 			test('writes an @include of the includeComment preset for a file under the root that the option names', () => {
+				// Behavior change: a file outside of the root is copied only when --copy names it
+				// const { said, page } = convertWith('raw-comment', ['--include-comment=__assets/_libs']); // previous
 				const { said, page } = convertWith('raw-comment', [
 					'--include-comment=__assets/_libs',
+					'--copy=__assets/outside.html',
 				]);
 				// The path is from the root, as the preset reads a path that starts with `/`.
 				expect(
@@ -1227,7 +1235,9 @@ html
 			});
 
 			test('writes the @include when the project is named by a relative path', () => {
-				convertProject('raw-relative', files);
+				// Behavior change: a copy is made only of what --copy names
+				// convertProject('raw-relative', files); // previous
+				convertProject('raw-relative', files, ['--copy=__assets']);
 				const said = execFileSync(
 					process.execPath,
 					[
@@ -1235,6 +1245,8 @@ html
 						'raw-relative',
 						'raw-relative-from-cwd',
 						'--include-comment=__assets/_libs',
+						// Behavior change: a file outside of the root is copied only when --copy names it
+						'--copy=__assets/outside.html',
 					],
 					{ cwd: root, encoding: 'utf8', stdio: 'pipe' },
 				);
@@ -1255,8 +1267,9 @@ html
 			files: Record<string, string>,
 			flags: string[] = [],
 		) => {
+			let said = '';
 			try {
-				convertProject(name, files, flags);
+				({ said } = convertProject(name, files, flags));
 			} catch (error) {
 				const { status, stdout, stderr } = error as {
 					status: number;
@@ -1265,7 +1278,7 @@ html
 				};
 				return { status, said: `${stdout ?? ''}${stderr ?? ''}` };
 			}
-			return { status: 0, said: '' };
+			return { status: 0, said };
 		};
 
 		test('fails the run when a mixin defined inside a tag writes a variable of the scope around it', () => {
@@ -1434,6 +1447,486 @@ html
 			).toContain('@include(/frag.html)');
 		}, 60_000);
 
+		describe('an include of a file that is not Pug, which would not follow a later edit of it', () => {
+			// The project of a site that keeps parts both in the libs and in the output.
+			const files: Record<string, string> = {
+				'__assets/_libs/inc.html': '<p>from libs</p>\n',
+				'htdocs/footer.html': '<footer>from htdocs</footer>\n',
+				'__assets/htdocs/index.pug': `html
+	body
+		include /inc.html
+		include ../../htdocs/footer.html
+`,
+			};
+			const pageOf = (output: string) =>
+				readFileSync(path.join(output, '__assets/htdocs/index.tsx'), 'utf8');
+			const refusedRun = (
+				name: string,
+				project: Record<string, string>,
+				flags: string[] = [],
+			) => {
+				const result = failedRun(name, project, flags);
+				expect(result.status).toBe(1);
+				// Nothing is written: a part of an output would look like a converted project.
+				expect(existsSync(path.join(root, `${name}-out`))).toBe(false);
+				return result.said;
+			};
+
+			test('fails the run, writes nothing and names every such file', () => {
+				const said = refusedRun('refused-no-root', files);
+				expect(said).toContain(
+					'refused: __assets/htdocs/index.pug: __assets/_libs/inc.html would be copied in as it is today: name a root with --include-comment=<root>, or copy it in with --copy=__assets/_libs/inc.html',
+				);
+				expect(said).toContain('--copy=htdocs/footer.html');
+			}, 60_000);
+
+			test('fails the run for a file outside of the root', () => {
+				const said = refusedRun('refused-outside', files, [
+					'--include-comment=__assets/_libs',
+				]);
+				expect(said).toContain(
+					'refused: __assets/htdocs/index.pug: htdocs/footer.html is not under the root of --include-comment: name a parent of both as the root, or copy it in with --copy=htdocs/footer.html',
+				);
+				expect(said).not.toContain('--copy=__assets/_libs/inc.html');
+			}, 60_000);
+
+			test('takes the project as the root of files that share no other directory', () => {
+				const { output, said } = convertProject('root-project', files, [
+					'--include-comment=.',
+				]);
+				expect(pageOf(output)).toContain('@include(/__assets/_libs/inc.html)');
+				expect(pageOf(output)).toContain('@include(/htdocs/footer.html)');
+				expect(said.trimEnd().split('\n').at(-1)).toBe(
+					'copies of files that are not Pug: 0',
+				);
+			}, 60_000);
+
+			test('refuses a second --include-comment, which it would drop', () => {
+				const said = refusedRun('two-roots', files, [
+					'--include-comment=__assets/_libs',
+					'--include-comment=htdocs',
+				]);
+				expect(said).toContain('--include-comment is given more than once');
+			}, 60_000);
+
+			test('copies what --copy names, also under the root, and counts each file once', () => {
+				const { output, said } = convertProject(
+					'copy-named',
+					{
+						...files,
+						'__assets/htdocs/other.pug': 'html\n\tbody\n\t\tinclude /inc.html\n',
+					},
+					['--include-comment=.', '--copy=__assets/_libs'],
+				);
+				expect(pageOf(output)).toContain(JSON.stringify('<p>from libs</p>\n'));
+				expect(pageOf(output)).toContain('@include(/htdocs/footer.html)');
+				expect(said).toContain('(--copy names it)');
+				expect(said.trimEnd().split('\n').at(-1)).toBe(
+					'copies of files that are not Pug: 1',
+				);
+			}, 60_000);
+
+			test.each([
+				['copy-empty', '--copy=', '--copy=: name a file or a directory that exists'],
+				[
+					'copy-missing',
+					'--copy=__assets/nothing.html',
+					'--copy=__assets/nothing.html: name a file or a directory that exists',
+				],
+				['copy-space', '--copy', '--copy takes its value after "="'],
+			])(
+				'refuses a --copy that names nothing (%s)',
+				(name, flag, message) => {
+					expect(refusedRun(name, files, [flag])).toContain(message);
+				},
+				60_000,
+			);
+
+			test.each([
+				['missing-file', '/nothing.html', '__assets/_libs/nothing.html'],
+				['missing-data', '/data/nothing.html', '__assets/_libs/data/nothing.html'],
+			])(
+				'fails the run for an include of a file that does not exist (%s)',
+				(name, spec, file) => {
+					const said = refusedRun(
+						name,
+						{ '__assets/htdocs/index.pug': `html\n\tbody\n\t\tinclude ${spec}\n` },
+						['--include-comment=.'],
+					);
+					expect(said).toContain(
+						`refused: __assets/htdocs/index.pug: ${file} does not exist`,
+					);
+				},
+				60_000,
+			);
+
+			// An element whose content is read as text: the build does not expand an @include in it.
+			const inText: [string, Record<string, string>][] = [
+				[
+					'script',
+					{
+						'__assets/htdocs/index.pug':
+							'html\n\tbody\n\t\tscript\n\t\t\tinclude /a.txt\n',
+					},
+				],
+				[
+					'style',
+					{
+						'__assets/htdocs/index.pug':
+							'html\n\tbody\n\t\tstyle\n\t\t\tinclude /a.txt\n',
+					},
+				],
+				[
+					'title',
+					{
+						'__assets/htdocs/index.pug':
+							'html\n\thead\n\t\ttitle\n\t\t\tinclude /a.txt\n',
+					},
+				],
+				[
+					'textarea',
+					{
+						'__assets/htdocs/index.pug':
+							'html\n\tbody\n\t\ttextarea\n\t\t\tinclude /a.txt\n',
+					},
+				],
+				// The parser of the build reads it as text inside of an `svg` too.
+				[
+					'a-style-in-an-svg',
+					{
+						'__assets/htdocs/index.pug':
+							'html\n\tbody\n\t\tsvg\n\t\t\tstyle\n\t\t\t\tinclude /a.txt\n',
+					},
+				],
+				[
+					'a-pug-file-in-a-script',
+					{
+						'__assets/_libs/c.pug': 'include /a.txt\n',
+						'__assets/htdocs/index.pug':
+							'html\n\tbody\n\t\tscript\n\t\t\tinclude /c.pug\n',
+					},
+				],
+				[
+					'a-mixin-called-in-a-style',
+					{
+						'__assets/_libs/m.pug': 'mixin m\n\tinclude /a.txt\n',
+						'__assets/htdocs/index.pug':
+							'include /m.pug\nhtml\n\tbody\n\t\tstyle\n\t\t\t+m\n',
+					},
+				],
+				[
+					'the-block-of-a-mixin-call',
+					{
+						'__assets/_libs/m.pug': 'mixin m\n\tscript\n\t\tblock\n',
+						'__assets/htdocs/index.pug':
+							'include /m.pug\nhtml\n\tbody\n\t\t+m\n\t\t\tinclude /a.txt\n',
+					},
+				],
+				[
+					'a-block-that-a-mixin-hands-on',
+					{
+						'__assets/_libs/m.pug':
+							'mixin outer\n\t+inner\n\t\tblock\nmixin inner\n\tscript\n\t\tblock\n',
+						'__assets/htdocs/index.pug':
+							'include /m.pug\nhtml\n\tbody\n\t\t+outer\n\t\t\tinclude /a.txt\n',
+					},
+				],
+				[
+					'a-block-of-a-layout',
+					{
+						'__assets/_libs/layout.pug': 'html\n\tbody\n\t\tstyle\n\t\t\tblock css\n',
+						'__assets/htdocs/index.pug':
+							'extends /layout.pug\nblock css\n\tinclude /a.txt\n',
+					},
+				],
+				[
+					'a-block-in-a-file-that-a-layout-includes-in-a-style',
+					{
+						'__assets/_libs/x.pug': 'block css\n',
+						'__assets/_libs/layout.pug':
+							'html\n\tbody\n\t\tstyle\n\t\t\tinclude /x.pug\n',
+						'__assets/htdocs/index.pug':
+							'extends /layout.pug\nblock css\n\tinclude /a.txt\n',
+					},
+				],
+				[
+					'a-style-around-a-block-in-a-file-that-a-layout-includes',
+					{
+						'__assets/_libs/x.pug': 'style\n\tblock css\n',
+						'__assets/_libs/layout.pug': 'html\n\tbody\n\t\tinclude /x.pug\n',
+						'__assets/htdocs/index.pug':
+							'extends /layout.pug\nblock css\n\tinclude /a.txt\n',
+					},
+				],
+				[
+					'a-block-in-a-mixin-that-a-layout-calls',
+					{
+						'__assets/_libs/m.pug': 'mixin m\n\tstyle\n\t\tblock css\n',
+						'__assets/_libs/layout.pug': 'include /m.pug\nhtml\n\tbody\n\t\t+m\n',
+						'__assets/htdocs/index.pug':
+							'extends /layout.pug\nblock css\n\tinclude /a.txt\n',
+					},
+				],
+				[
+					'a-block-of-the-layout-of-a-layout',
+					{
+						'__assets/_libs/base.pug': 'html\n\tbody\n\t\tstyle\n\t\t\tblock css\n',
+						'__assets/_libs/layout.pug': 'extends /base.pug\n',
+						'__assets/htdocs/index.pug':
+							'extends /layout.pug\nblock css\n\tinclude /a.txt\n',
+					},
+				],
+				[
+					'two-files-down',
+					{
+						'__assets/_libs/c.pug': 'include /d.pug\n',
+						'__assets/_libs/d.pug': 'include /a.txt\n',
+						'__assets/htdocs/index.pug':
+							'html\n\tbody\n\t\tscript\n\t\t\tinclude /c.pug\n',
+					},
+				],
+				[
+					'a-mixin-block-in-a-branch',
+					{
+						'__assets/_libs/m.pug': 'mixin m(a)\n\tif a\n\t\tscript\n\t\t\tblock\n',
+						'__assets/htdocs/index.pug':
+							'include /m.pug\nhtml\n\tbody\n\t\t+m(true)\n\t\t\tinclude /a.txt\n',
+					},
+				],
+				[
+					'a-tag-named-by-interpolation',
+					{
+						'__assets/htdocs/index.pug':
+							'- var t = "script"\nhtml\n\tbody\n\t\t#{t}\n\t\t\tinclude /a.txt\n',
+					},
+				],
+				[
+					'xmp',
+					{
+						'__assets/htdocs/index.pug': 'html\n\tbody\n\t\txmp\n\t\t\tinclude /a.txt\n',
+					},
+				],
+			];
+			test.each(inText)(
+				'fails the run for an @include that would be in the text of an element (%s)',
+				(name, project) => {
+					const source = { '__assets/_libs/a.txt': 'a\n', ...project };
+					const said = refusedRun(`text-${name}`, source, ['--include-comment=.']);
+					expect(said).toContain(
+						'__assets/_libs/a.txt is included in an element whose content is read as text',
+					);
+					const copied = convertProject(`text-copied-${name}`, source, [
+						'--include-comment=.',
+						'--copy=__assets/_libs/a.txt',
+					]);
+					expect(copied.said.trimEnd().split('\n').at(-1)).toBe(
+						'copies of files that are not Pug: 1',
+					);
+				},
+				60_000,
+			);
+
+			test('writes the @include of a mixin that no text element calls, beside one that does', () => {
+				const { said } = convertProject(
+					'text-beside',
+					{
+						'__assets/_libs/a.txt': 'a\n',
+						'__assets/_libs/m.pug':
+							'mixin inside\n\tp a\nmixin outside\n\tinclude /a.txt\n',
+						'__assets/htdocs/index.pug':
+							'include /m.pug\nhtml\n\tbody\n\t\tscript\n\t\t\t+inside\n\t\t+outside\n',
+					},
+					['--include-comment=.'],
+				);
+				expect(said).not.toContain('refused:');
+				expect(
+					readFileSync(
+						path.join(root, 'text-beside-out', '__assets/_libs/m.tsx'),
+						'utf8',
+					),
+				).toContain('@include(/__assets/_libs/a.txt)');
+			}, 60_000);
+
+			test.each([
+				['iframe', 'html\n\tbody\n\t\tiframe\n\t\t\tinclude /a.txt\n', {}],
+				[
+					'the-block-of-a-mixin-whose-namesake-writes-it-in-a-script',
+					'include /box.pug\nhtml\n\tbody\n\t\t+box\n\t\t\tinclude /a.txt\n',
+					{
+						'__assets/_libs/box.pug': 'mixin box\n\tdiv\n\t\tblock\n',
+						'__assets/htdocs/other.pug':
+							'include /other-box.pug\nhtml\n\tbody\n\t\t+box\n',
+						'__assets/_libs/other-box.pug': 'mixin box\n\tscript\n\t\tblock\n',
+					},
+				],
+				[
+					'the-block-of-a-mixin-with-a-mixin-inside-it',
+					'include /box.pug\nhtml\n\tbody\n\t\t+box\n\t\t\tinclude /a.txt\n',
+					{
+						'__assets/_libs/box.pug':
+							'mixin box\n\tmixin helper\n\t\tscript\n\t\t\tblock\n\tdiv\n\t\tblock\n',
+					},
+				],
+			])(
+				'writes the @include where the build expands it (%s)',
+				(name, page, others) => {
+					const { said } = convertProject(
+						`expanded-${name}`,
+						{
+							'__assets/_libs/a.txt': 'a\n',
+							'__assets/htdocs/index.pug': page,
+							...others,
+						},
+						['--include-comment=.'],
+					);
+					expect(said).not.toContain('refused:');
+				},
+				60_000,
+			);
+
+			test('fails the run for a file that no page uses, unless --skip leaves it out', () => {
+				const source = {
+					'__assets/_libs/dead.pug': 'include /nothing.html\n',
+					'__assets/htdocs/index.pug': 'html\n\tbody\n',
+				};
+				expect(refusedRun('dead-file', source)).toContain('nothing.html does not exist');
+				const { said } = convertProject('dead-file-skipped', source, ['--skip=dead.pug']);
+				expect(said).not.toContain('refused:');
+			}, 60_000);
+
+			test('fails the run for an include with a filter, which --copy would not apply either', () => {
+				const said = refusedRun(
+					'refused-filter',
+					{
+						'__assets/_libs/a.md': '# a\n',
+						'__assets/htdocs/index.pug': 'html\n\tbody\n\t\tinclude:markdown /a.md\n',
+					},
+					['--copy=__assets/_libs'],
+				);
+				expect(said).toContain(
+					'refused: __assets/htdocs/index.pug: __assets/_libs/a.md is included with a filter (:markdown), which is not applied: write it by hand',
+				);
+			}, 60_000);
+
+			test.each([
+				['a-script', '| <script>', '| </script>'],
+				['a-conditional-comment', '<!--[if IE]>', '<![endif]-->'],
+			])(
+				'fails the run for an @include between lines of HTML that make it text (%s)',
+				(name, open, close) => {
+					const said = refusedRun(
+						`raw-lines-${name}`,
+						{
+							'__assets/_libs/a.html': '<p>a</p>\n',
+							'__assets/htdocs/index.pug': `html\n\tbody\n\t\t${open}\n\t\tinclude /a.html\n\t\t${close}\n`,
+						},
+						['--include-comment=.'],
+					);
+					expect(said).toContain('a.html is included in an element whose content');
+				},
+				60_000,
+			);
+
+			test('writes the @include after lines of HTML that close what they open', () => {
+				const { said } = convertProject(
+					'raw-lines-closed',
+					{
+						'__assets/_libs/a.html': '<p>a</p>\n',
+						'__assets/htdocs/index.pug':
+							'html\n\tbody\n\t\t<!-- c -->\n\t\t| <script></script>\n\t\tinclude /a.html\n',
+					},
+					['--include-comment=.'],
+				);
+				expect(said).not.toContain('refused:');
+			}, 60_000);
+
+			test.each([
+				['in-a-directory-of-the-data', '/data/sub/x.html', 'data/sub/x.html'],
+				['not-a-data-file', '/data/x.svg', 'data/x.svg'],
+			])(
+				'writes an @include for a file of the data directory that is no value of the data (%s)',
+				(name, spec, file) => {
+					const { output } = convertProject(
+						`data-${name}`,
+						{
+							[`__assets/_libs/${file}`]: '<p>x</p>\n',
+							'__assets/htdocs/index.pug': `html\n\tbody\n\t\tinclude ${spec}\n`,
+						},
+						['--include-comment=__assets/_libs'],
+					);
+					expect(pageOf(output)).toContain(`@include(/${file})`);
+					expect(pageOf(output)).not.toContain('props.data');
+				},
+				60_000,
+			);
+
+			test('counts no copy for an empty file that no output has', () => {
+				const { said } = convertProject(
+					'copy-empty-dropped',
+					{
+						'__assets/_libs/a.txt': '',
+						'__assets/htdocs/index.pug':
+							'html\n\tbody\n\t\tdiv(data-a="")\n\t\t\tmixin unused\n\t\t\t\tinclude /a.txt\n',
+					},
+					['--copy=__assets/_libs'],
+				);
+				expect(said.trimEnd().split('\n').at(-1)).toBe(
+					'copies of files that are not Pug: 0',
+				);
+			}, 60_000);
+
+			test('gives the blocks and the vars of a page to the layout of its layout', () => {
+				const { output } = convertProject('layout-chain', {
+					'__assets/_libs/base.pug':
+						'block vars\n\t- var title = "base"\nhtml\n\thead\n\t\ttitle= title\n\tbody\n\t\tblock content\n',
+					'__assets/_libs/mid.pug':
+						'extends /base.pug\nblock vars\n\t- var title = "mid"\n',
+					'__assets/_libs/none.pug': 'extends /base.pug\n',
+					'__assets/htdocs/index.pug':
+						'extends /mid.pug\nblock vars\n\t- var title = "page"\nblock content\n\tp page\n',
+				});
+				const read = (file: string) => readFileSync(path.join(output, file), 'utf8');
+				expect(read('__assets/_libs/none.tsx')).toContain('...(props as any).slots');
+				expect(typeErrorsOf(output)).toBe('');
+			}, 120_000);
+
+			test('names only --copy for a file outside of the project', () => {
+				mkdirSync(root, { recursive: true });
+				writeFileSync(path.join(root, 'shared.html'), '<p>shared</p>\n');
+				const said = refusedRun(
+					'refused-outside-project',
+					{
+						'__assets/htdocs/index.pug':
+							'html\n\tbody\n\t\tinclude ../../../shared.html\n',
+					},
+					['--include-comment=.'],
+				);
+				expect(said).toContain('--copy=../shared.html');
+				expect(said).not.toContain('name a parent');
+			}, 60_000);
+
+			test('does not say that a file is copied in by a run that writes nothing', () => {
+				const said = refusedRun('refused-with-copy', files, ['--copy=__assets/_libs']);
+				expect(said).toContain('refused:');
+				expect(said).not.toContain('is copied in,');
+			}, 60_000);
+
+			test('does not count a copy that no output has', () => {
+				const { said } = convertProject(
+					'copy-dropped',
+					{
+						'__assets/_libs/a.txt': 'dropped\n',
+						'__assets/htdocs/index.pug':
+							'html\n\tbody\n\t\tdiv\n\t\t\tmixin unused\n\t\t\t\tinclude /a.txt\n',
+					},
+					['--copy=__assets/_libs'],
+				);
+				expect(said.trimEnd().split('\n').at(-1)).toBe(
+					'copies of files that are not Pug: 0',
+				);
+			}, 60_000);
+		});
+
 		test('converts a mixin defined in the branch of an else if', () => {
 			const { output, said } = convertProject('nested-mixin-else-if', {
 				'__assets/htdocs/index.pug': `- var a = false
@@ -1468,10 +1961,15 @@ html
 					{ '__assets/htdocs/index.pug': 'html\n\tbody\n' },
 					[flag],
 				);
-				expect(status).toBe(1);
-				expect(said).toContain(
-					`${flag}: name the directory that is the root of the includeComment preset, from the project (for example --include-comment=__assets/_libs)`,
-				);
+				// Behavior change: the project itself (`.`) is a root
+				// expect(status).toBe(1); // previous
+				expect(status).toBe(name === 'include-comment-project' ? 0 : 1);
+				// expect(said).toContain(`${flag}: name the directory that is the root of the includeComment preset, from the project (for example --include-comment=__assets/_libs)`); // previous
+				expect(
+					said.includes(
+						`${flag}: name the directory that is the root of the includeComment preset, from the project (for example --include-comment=__assets/_libs)`,
+					),
+				).toBe(name !== 'include-comment-project');
 			},
 			60_000,
 		);
