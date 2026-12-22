@@ -39,6 +39,8 @@
 //!   file) only after them; where that changes the order, `@layer name;` is
 //!   written at the place of the import. A remote import without a layer may
 //!   declare any layer, so the layers declared in front of it stay in front.
+//!   Where an `@layer a, b;` statement then names an order that an import in
+//!   front of it has overridden, the bundle has a warning.
 //!
 //! An `@import` after an `@layer` statement that follows another `@import` is
 //! invalid in CSS (§ 2: imports must be consecutive), and postcss-import drops
@@ -94,9 +96,10 @@ pub struct Bundle {
 	/// Byte offset in `css` where a banner goes: after the leading `@charset`
 	/// and the header.
 	pub banner_at: usize,
-	/// The statements that were left out (an `@import` that cannot stand where
-	/// it is, a `@charset` that is not first), each as a message that names
-	/// the file and the statement, for the build report.
+	/// Messages for the build report, each naming a file and a statement: the
+	/// statements that were left out (an `@import` that cannot stand where it
+	/// is, a `@charset` that is not first), and the `@layer a, b;` statements
+	/// whose order an `@import` in front of them overrides.
 	pub warnings: Vec<String>,
 }
 
@@ -177,6 +180,14 @@ enum Kind {
 	Declare,
 }
 
+/// An `@import` statement: a range of the text of a file.
+#[derive(Debug, Clone, Copy)]
+struct Origin {
+	file: usize,
+	start: usize,
+	end: usize,
+}
+
 /// A statement that goes in front of the body.
 #[derive(Debug, Clone)]
 struct Header {
@@ -193,6 +204,10 @@ struct Header {
 	/// `Declare`: the file the import names has nothing for the body to declare
 	/// the layer with, so the statement is the only place that does.
 	pinned: bool,
+	/// `Declare`: the `@import` that brought the layer in, which a warning about
+	/// the order names (`order_warnings`). `None` for a layer of the body of a
+	/// file until the file is imported.
+	origin: Option<Origin>,
 }
 
 /// A run of text of a file that goes in the body, with the conditions it is
@@ -273,7 +288,8 @@ impl Out {
 /// A message naming the file when a file cannot be read or an import cannot
 /// be resolved. A statement that has to be left out (see the documentation of
 /// the module) is no error: the bundle is returned, and the statement is in
-/// [`Bundle::warnings`].
+/// [`Bundle::warnings`], as is an `@layer a, b;` statement whose order an
+/// `@import` in front of it overrides.
 ///
 /// # Example
 ///
@@ -306,6 +322,9 @@ pub fn bundle(entry: &str, alias: &[(String, String)]) -> Result<Bundle, String>
 			out.add(&charset.text);
 		}
 		out.add("\n");
+	}
+	for warning in order_warnings(&flat.header, &ctx.files) {
+		warn(&mut ctx, warning);
 	}
 	write_header(&mut out, flat.header);
 	let banner_at = out.text.len();
@@ -453,6 +472,7 @@ fn parse_text(
 					chain: chain.clone(),
 					declares,
 					pinned: false,
+					origin: None,
 				});
 				last = end + line_breaks;
 				continue;
@@ -478,6 +498,7 @@ fn parse_text(
 				chain: inner,
 				declares,
 				pinned: false,
+				origin: None,
 			});
 			last = end + line_breaks;
 			continue;
@@ -498,12 +519,21 @@ fn parse_text(
 		if !ctx.done.insert(key) {
 			continue;
 		}
+		let origin = Origin {
+			file: index,
+			start: import.start,
+			end: import.end,
+		};
 		let declare = import
 			.layer
 			.as_deref()
 			.is_some_and(|l| !l.is_empty())
 			.then(|| declare_layer(&inner))
-			.flatten();
+			.flatten()
+			.map(|header| Header {
+				origin: Some(origin),
+				..header
+			});
 		let declared_at = declare.is_some().then_some(flat.header.len());
 		flat.header.extend(declare);
 		let child = parse_file(ctx, &target, &inner, false)?;
@@ -513,7 +543,13 @@ fn parse_text(
 				.iter()
 				.all(|c| ctx.files[c.file].text[c.from..c.to].trim().is_empty());
 		}
-		flat.header.extend(child.header);
+		flat.header
+			.extend(child.header.into_iter().map(|mut header| {
+				if header.kind == Kind::Declare {
+					header.origin.get_or_insert(origin);
+				}
+				header
+			}));
 		flat.body.extend(child.body);
 	}
 	push_run(&mut flat, last, text.len(), true);
@@ -1157,6 +1193,7 @@ fn declare_path(chain: &Chain, inner: &[String]) -> Option<Header> {
 		}],
 		chain: conditions,
 		pinned: false,
+		origin: None,
 	})
 }
 
@@ -1343,6 +1380,369 @@ fn keep_declarations(items: Vec<Header>) -> Vec<Header> {
 		.zip(keep)
 		.filter_map(|(item, keep)| keep.then_some(item))
 		.collect()
+}
+
+/// A warning for each `@layer a, b;` statement whose order does not hold
+/// because an `@import` in front of it declares one of the layers first: the
+/// first declaration of a layer is what orders it (§ 6.4.3). The layers a
+/// statement lists are compared with their siblings, since the order is between
+/// those.
+///
+/// An order that the statements alone would override is not reported: that one
+/// `@layer` statement stands against another is so with or without the imports.
+/// An order spread over several statements (`@layer high; @layer low;`) is not
+/// reported either, as no statement names it.
+///
+/// `items` are the statements of the header in the order of the source, and a
+/// statement is judged alone and together with each other condition, both as in
+/// `keep_declarations`. The order is only what `can be` when the layers are in
+/// another one where some condition holds, or when a remote sheet in front may
+/// have declared them.
+fn order_warnings(items: &[Header], files: &[BundledFile]) -> Vec<String> {
+	let declared = first_declarations(items);
+	if declared.places.is_empty() {
+		return Vec::new();
+	}
+	let mut warnings = Vec::new();
+	// The statements whose order holds, by conditions and names. The same again
+	// further down holds too, as this one declares the names in front of it.
+	let mut kept: BTreeSet<(&str, Vec<&[String]>)> = BTreeSet::new();
+	for (at, item) in items.iter().enumerate() {
+		if !lists_an_order(item) {
+			continue;
+		}
+		let own = item.declares[0].wrappers.as_str();
+		// The names as written, each once: a repeated one declares nothing.
+		let mut listed: BTreeSet<&[String]> = BTreeSet::new();
+		let names: Vec<&[String]> = item
+			.declares
+			.iter()
+			.map(|d| d.path.as_slice())
+			.filter(|&path| listed.insert(path))
+			.collect();
+		let key = (own, names);
+		if kept.contains(&key) {
+			continue;
+		}
+		let names = &key.1;
+		let siblings = siblings(names);
+		let found = std::iter::once(None)
+			.chain(overriding_cases(&declared, items, &siblings, at, own).map(Some))
+			.map(|other| (other, overridden(&declared, &siblings, at, own, other)))
+			.find(|(_, found)| !found.by.is_empty());
+		let Some((other, found)) = found else {
+			kept.insert(key);
+			continue;
+		};
+		let ordered = order_under(&declared, names, at, own, other);
+		// Each condition under which one of the layers is declared may give
+		// another order.
+		let conditions = || -> BTreeSet<&str> {
+			siblings
+				.values()
+				.flatten()
+				.flat_map(|&layer| declared.places[layer].keys().copied())
+				.filter(|wrappers| adds_a_case(own, wrappers))
+				.collect()
+		};
+		let unsure = found.remote_in_front
+			|| std::iter::once(None)
+				.chain(conditions().into_iter().map(Some))
+				.any(|other| order_under(&declared, names, at, own, other) != ordered);
+		warnings.push(order_warning(
+			items, files, item, &ordered, &found.by, unsure,
+		));
+	}
+	warnings
+}
+
+/// Whether the statement names an order.
+fn lists_an_order(header: &Header) -> bool {
+	header.kind == Kind::Layer && header.declares.len() > 1
+}
+
+/// Where the layers that the statements order are first declared.
+struct Declared<'a> {
+	/// By any statement of the header, under each condition.
+	places: BTreeMap<&'a [String], Firsts<'a>>,
+	/// By the `@layer` statements alone.
+	stated: BTreeMap<&'a [String], Firsts<'a>>,
+	/// Each remote import, with the layer its sheet goes into (none: the sheet
+	/// may declare any layer).
+	remotes: Vec<(usize, &'a [String])>,
+}
+
+/// Only the layers that a statement orders are recorded: most declarations of a
+/// header are of others.
+fn first_declarations(items: &[Header]) -> Declared<'_> {
+	let places: BTreeMap<&[String], Firsts<'_>> = items
+		.iter()
+		.filter(|h| lists_an_order(h))
+		.flat_map(|h| &h.declares)
+		.flat_map(|d| (1..=d.path.len()).map(|n| (&d.path[..n], BTreeMap::new())))
+		.collect();
+	let mut declared = Declared {
+		stated: places.clone(),
+		places,
+		remotes: Vec::new(),
+	};
+	if declared.places.is_empty() {
+		return declared;
+	}
+	for (i, item) in items.iter().enumerate() {
+		if item.kind == Kind::Import {
+			let layer = item.declares.first().map_or(&[][..], |d| &d.path);
+			declared.remotes.push((i, layer));
+		}
+		for (k, d) in item.declares.iter().enumerate() {
+			for n in 1..=d.path.len() {
+				let path = &d.path[..n];
+				let by_statements = (item.kind == Kind::Layer).then_some(&mut declared.stated);
+				for map in std::iter::once(&mut declared.places).chain(by_statements) {
+					let Some(found) = map.get_mut(path) else {
+						continue;
+					};
+					// After one under no condition, a declaration is never the
+					// first.
+					if !found.contains_key("") {
+						found.entry(&d.wrappers).or_insert((i, k));
+					}
+				}
+			}
+		}
+	}
+	declared
+}
+
+/// What a statement orders: under each layer, the layers in it that `names`
+/// declare, in the order they declare them.
+fn siblings<'a>(names: &[&'a [String]]) -> BTreeMap<&'a [String], Vec<&'a [String]>> {
+	let mut siblings: BTreeMap<&[String], Vec<&[String]>> = BTreeMap::new();
+	let mut listed: BTreeSet<&[String]> = BTreeSet::new();
+	for name in names {
+		for n in 1..=name.len() {
+			if listed.insert(&name[..n]) {
+				siblings.entry(&name[..n - 1]).or_default().push(&name[..n]);
+			}
+		}
+	}
+	siblings
+}
+
+/// Whether something can be declared under `wrappers` and not where the
+/// conditions of `own` hold.
+fn adds_a_case(own: &str, wrappers: &str) -> bool {
+	!wrappers.is_empty() && !nests_in(own, wrappers)
+}
+
+/// The conditions under which an import can take the order from the statement at
+/// `at` though none does without them. Judging every condition instead costs
+/// the square of their number.
+///
+/// An import takes the order where it declares a later sibling first, and the
+/// statements alone would declare an earlier one first. A condition brings that
+/// about by having an import declare a later one, or, where an import does so
+/// already, by having a statement declare an earlier one.
+fn overriding_cases<'a>(
+	declared: &Declared<'a>,
+	items: &[Header],
+	siblings: &BTreeMap<&[String], Vec<&[String]>>,
+	at: usize,
+	own: &str,
+) -> impl Iterator<Item = &'a str> {
+	let imports = |place: (usize, usize)| place.0 < at && items[place.0].kind != Kind::Layer;
+	let later = || siblings.values().flat_map(|layers| &layers[1..]);
+	let mut cases: BTreeSet<&str> = later()
+		.flat_map(|&later| &declared.places[later])
+		.filter(|&(_, &place)| imports(place))
+		.map(|(&wrappers, _)| wrappers)
+		.collect();
+	if later().any(|&later| first_under(&declared.places[later], own, None).is_some_and(imports)) {
+		cases.extend(
+			siblings
+				.values()
+				.flat_map(|layers| &layers[..layers.len() - 1])
+				.flat_map(|&earlier| &declared.stated[earlier])
+				.filter(|&(_, &place)| place.0 < at)
+				.map(|(&wrappers, _)| wrappers),
+		);
+	}
+	cases.retain(|wrappers| adds_a_case(own, wrappers));
+	cases.into_iter()
+}
+
+/// The imports that take the order from a statement.
+struct Overridden<'a> {
+	/// Each statement of the header that declares a layer in front of one that
+	/// the `@layer` statement has before it, with the deepest such layer.
+	by: BTreeMap<usize, &'a [String]>,
+	/// Whether a remote sheet in front of one of them may have declared the
+	/// layers.
+	remote_in_front: bool,
+}
+
+/// What takes the order from the statement at `at`, where the conditions of
+/// `own` and of `other` hold.
+fn overridden<'a>(
+	declared: &Declared<'_>,
+	siblings: &BTreeMap<&'a [String], Vec<&'a [String]>>,
+	at: usize,
+	own: &str,
+	other: Option<&str>,
+) -> Overridden<'a> {
+	// The statement itself declares each of them, so one is found.
+	let first = |map: &BTreeMap<&[String], Firsts<'_>>, path: &[String]| {
+		first_under(&map[path], own, other).unwrap_or((at, 0))
+	};
+	let mut found = Overridden {
+		by: BTreeMap::new(),
+		remote_in_front: false,
+	};
+	for (&parent, layers) in siblings {
+		let places: Vec<_> = layers
+			.iter()
+			.map(|&layer| {
+				(
+					first(&declared.places, layer),
+					first(&declared.stated, layer),
+				)
+			})
+			.collect();
+		// The latest first declaration of those in front.
+		let mut latest = (0, 0);
+		for (n, &later) in layers.iter().enumerate() {
+			let (place, stated) = places[n];
+			let by = place.0;
+			// Those in front are looked through only where one of them is
+			// declared after this one, as every pair of a long statement is too
+			// many.
+			if by < at
+				&& latest > place
+				&& places[..n]
+					.iter()
+					.any(|earlier| earlier.0 > place && earlier.1 < stated)
+			{
+				let named = found.by.entry(by).or_insert(later);
+				if later.len() > named.len() {
+					*named = later;
+				}
+				found.remote_in_front |= declared
+					.remotes
+					.iter()
+					.any(|&(remote, layer)| remote < by && parent.starts_with(layer));
+			}
+			latest = latest.max(place);
+		}
+	}
+	found
+}
+
+/// `names` in the order they are first declared in where the conditions of
+/// `own` and of `other` hold.
+fn order_under<'a>(
+	declared: &Declared<'_>,
+	names: &[&'a [String]],
+	at: usize,
+	own: &str,
+	other: Option<&str>,
+) -> Vec<&'a [String]> {
+	let mut ordered = names.to_vec();
+	ordered.sort_by_cached_key(|path| {
+		(1..=path.len())
+			.map(|n| first_under(&declared.places[&path[..n]], own, other).unwrap_or((at, 0)))
+			.collect::<Vec<_>>()
+	});
+	ordered
+}
+
+/// The warning for the statement `item`, whose layers are in the order
+/// `ordered` because of the statements of the header in `by`.
+fn order_warning(
+	items: &[Header],
+	files: &[BundledFile],
+	item: &Header,
+	ordered: &[&[String]],
+	by: &BTreeMap<usize, &[String]>,
+	unsure: bool,
+) -> String {
+	// The names are given as inside the layers the statement is in.
+	let outer = item
+		.chain
+		.iter()
+		.filter_map(|c| c.layer.as_deref())
+		.map(|l| layer_parts(l).len())
+		.sum::<usize>();
+	let name = |path: &[String]| path[outer..].join(".");
+	let written: Vec<String> = item.declares.iter().map(|d| name(&d.path)).collect();
+	let ordered: Vec<String> = ordered.iter().map(|path| name(path)).collect();
+	// A statement of the sources is named once, with each layer it declared
+	// first: the file, the statement, and those layers.
+	let mut causes: Vec<(usize, &str, Vec<String>)> = Vec::new();
+	for (&at, &path) in by {
+		let header = &items[at];
+		let (file, statement) = match header.origin {
+			Some(o) => (o.file, &files[o.file].text[o.start..o.end]),
+			None => (header.file, header.text.as_str()),
+		};
+		match causes.iter_mut().find(|c| c.0 == file && c.1 == statement) {
+			Some(cause) => cause.2.push(name(path)),
+			None => causes.push((file, statement, vec![name(path)])),
+		}
+	}
+	let causes: Vec<String> = causes
+		.into_iter()
+		.map(|(file, statement, layers)| {
+			format!(
+				"{} ({}) declares {} first",
+				one_line(statement),
+				files[file].path,
+				layers.join(" and ")
+			)
+		})
+		.collect();
+	// A file may be bundled into several entries, and the names above are only a
+	// part of the whole names inside its layers.
+	let bundle = if item.file == 0 {
+		String::new()
+	} else {
+		let inside = match outer {
+			0 => String::new(),
+			_ => format!(" inside layer {}", item.declares[0].path[..outer].join(".")),
+		};
+		format!(" (bundled into {}{inside})", files[0].path)
+	};
+	format!(
+		"{}: @layer {}; does not set this order: the layers {} in the order {}, because {}{bundle}",
+		files[item.file].path,
+		written.join(", "),
+		if unsure { "can be" } else { "are" },
+		ordered.join(", "),
+		causes.join(" and ")
+	)
+}
+
+/// Where a layer is first declared under each condition (by [`wrappers_key`]):
+/// the statement of the header, and which of its names.
+type Firsts<'a> = BTreeMap<&'a str, (usize, usize)>;
+
+/// The first of `found` that is declared where the conditions of `own` and of
+/// `other` hold.
+fn first_under(found: &Firsts<'_>, own: &str, other: Option<&str>) -> Option<(usize, usize)> {
+	std::iter::once("")
+		.chain(with_outer_conditions(own))
+		.chain(other.into_iter().flat_map(with_outer_conditions))
+		.filter_map(|wrappers| found.get(wrappers))
+		.min()
+		.copied()
+}
+
+/// The key of the conditions and of each set of them they are nested in: the
+/// keys `outer` for which `nests_in(wrappers, outer)` holds.
+fn with_outer_conditions(wrappers: &str) -> impl Iterator<Item = &str> {
+	wrappers
+		.match_indices(';')
+		.map(|(at, _)| &wrappers[..at])
+		.chain(std::iter::once(wrappers))
 }
 
 /// Whether the conditions `inner` holds under include all of `outer`'s: the
@@ -2029,6 +2429,42 @@ mod tests {
 			"{}",
 			bundled.css
 		);
+		assert_eq!(
+			bundled.warnings,
+			[format!(
+				"{0}/main.css: @layer tw\\:x, low; does not set this order: the layers are in the order low, tw\\:x, because @import 'a.css' layer(low); ({0}/main.css) declares low first",
+				dir.0
+			)]
+		);
+
+		// An escaped `.` is part of the name, in `layer()` too.
+		let dotted = warnings_of(
+			"escaped-dot",
+			&[(
+				"main.css",
+				"@import 'a.css' layer(sm\\.x);\n@layer low, sm\\.x;\n",
+			)],
+		);
+		assert_eq!(
+			dotted,
+			[
+				"main.css: @layer low, sm\\.x; does not set this order: the layers are in the order sm\\.x, low, because @import 'a.css' layer(sm\\.x); (main.css) declares sm\\.x first"
+			]
+		);
+
+		let body = warnings_of(
+			"escaped-body",
+			&[
+				("main.css", "@import 'a.css';\n@layer low, tw\\:x;\n"),
+				("a.css", "@layer tw\\:x { a{b:c} }\n"),
+			],
+		);
+		assert_eq!(
+			body,
+			[
+				"main.css: @layer low, tw\\:x; does not set this order: the layers are in the order tw\\:x, low, because @import 'a.css'; (main.css) declares tw\\:x first"
+			]
+		);
 	}
 
 	#[test]
@@ -2042,6 +2478,21 @@ mod tests {
 		let bundled = bundle(&entry, &[]).unwrap();
 		assert!(bundled.css.contains("a{b:c}"), "{}", bundled.css);
 		assert!(!bundled.css.contains("a.css"), "{}", bundled.css);
+
+		// Nor in a rule: the layer block behind it is read.
+		let found = warnings_of(
+			"url-slash-star-body",
+			&[
+				("main.css", "@import 'a.css';\n@layer w, z;\n"),
+				("a.css", "a{background:url(x/*.png)}\n@layer z { a{b:c} }\n"),
+			],
+		);
+		assert_eq!(
+			found,
+			[
+				"main.css: @layer w, z; does not set this order: the layers are in the order z, w, because @import 'a.css'; (main.css) declares z first"
+			]
+		);
 	}
 
 	#[test]
@@ -2279,6 +2730,406 @@ mod tests {
 	}
 
 	#[test]
+	fn a_layer_order_that_an_earlier_import_overrides_is_reported() {
+		let found = warnings_of(
+			"order-overridden",
+			&[(
+				"main.css",
+				"@import 'a.css' layer(low);\n@import 'b.css' layer(high);\n\n@layer high, low;\n",
+			)],
+		);
+		assert_eq!(
+			found,
+			[
+				"main.css: @layer high, low; does not set this order: the layers are in the order low, high, because @import 'a.css' layer(low); (main.css) declares low first"
+			]
+		);
+	}
+
+	#[test]
+	fn every_import_that_declared_a_layer_first_is_named_once_in_one_warning() {
+		let found = warnings_of(
+			"order-two-imports",
+			&[(
+				"main.css",
+				"@import 'a.css' layer(a);\n@import 'b.css' layer(b);\n@layer c, b, a;\n",
+			)],
+		);
+		assert_eq!(
+			found,
+			[
+				"main.css: @layer c, b, a; does not set this order: the layers are in the order a, b, c, because @import 'a.css' layer(a); (main.css) declares a first and @import 'b.css' layer(b); (main.css) declares b first"
+			]
+		);
+		let partly = warnings_of(
+			"order-partly",
+			&[(
+				"main.css",
+				"@import 'a.css' layer(one);\n@layer two, one, three;\n",
+			)],
+		);
+		assert_eq!(
+			partly,
+			[
+				"main.css: @layer two, one, three; does not set this order: the layers are in the order one, two, three, because @import 'a.css' layer(one); (main.css) declares one first"
+			]
+		);
+	}
+
+	#[test]
+	fn the_order_of_nested_names_is_compared_between_their_siblings() {
+		let siblings = warnings_of(
+			"order-nested",
+			&[(
+				"main.css",
+				"@import 'a.css' layer(a.x);\n@layer a.y, a.x;\n",
+			)],
+		);
+		assert_eq!(
+			siblings,
+			[
+				"main.css: @layer a.y, a.x; does not set this order: the layers are in the order a.x, a.y, because @import 'a.css' layer(a.x); (main.css) declares a.x first"
+			]
+		);
+		let parents = warnings_of(
+			"order-parents",
+			&[(
+				"main.css",
+				"@import 'a.css' layer(a.x);\n@layer b.y, a.x;\n",
+			)],
+		);
+		assert_eq!(
+			parents,
+			[
+				"main.css: @layer b.y, a.x; does not set this order: the layers are in the order a.x, b.y, because @import 'a.css' layer(a.x); (main.css) declares a first"
+			]
+		);
+		// The layers under one parent stay together, whatever the statement puts
+		// between them.
+		let apart = warnings_of(
+			"order-apart",
+			&[(
+				"main.css",
+				"@import 'a.css' layer(q.y);\n@layer p.x, q.y, p.z;\n",
+			)],
+		);
+		assert_eq!(
+			apart,
+			[
+				"main.css: @layer p.x, q.y, p.z; does not set this order: the layers are in the order q.y, p.x, p.z, because @import 'a.css' layer(q.y); (main.css) declares q first"
+			]
+		);
+	}
+
+	#[test]
+	fn an_order_in_an_imported_file_names_the_layers_inside_its_import() {
+		let found = warnings_of(
+			"order-inner",
+			&[
+				("main.css", "@import 'in.css' layer(y);\n"),
+				("in.css", "@import 'a.css' layer(p);\n@layer q, p;\n"),
+			],
+		);
+		assert_eq!(
+			found,
+			[
+				"in.css: @layer q, p; does not set this order: the layers are in the order p, q, because @import 'a.css' layer(p); (in.css) declares p first (bundled into main.css inside layer y)"
+			]
+		);
+	}
+
+	#[test]
+	fn a_layer_that_the_body_of_an_imported_file_declared_first_is_reported() {
+		let found = warnings_of(
+			"order-body",
+			&[
+				("main.css", "@import 'z.css';\n@layer w, z;\n"),
+				("z.css", "@layer z {\na{b:c}\n}\n"),
+			],
+		);
+		assert_eq!(
+			found,
+			[
+				"main.css: @layer w, z; does not set this order: the layers are in the order z, w, because @import 'z.css'; (main.css) declares z first"
+			]
+		);
+		// The import named is the one that brought the block in.
+		let nested = warnings_of(
+			"order-body-nested",
+			&[
+				("main.css", "@import 'mid.css';\n@layer w, z;\n"),
+				("mid.css", "@import 'z.css';\n"),
+				("z.css", "@layer z {\na{b:c}\n}\n"),
+			],
+		);
+		assert_eq!(
+			nested,
+			[
+				"main.css: @layer w, z; does not set this order: the layers are in the order z, w, because @import 'z.css'; (mid.css) declares z first"
+			]
+		);
+	}
+
+	#[test]
+	fn a_layer_that_a_remote_import_declared_first_is_reported() {
+		let found = warnings_of(
+			"order-remote",
+			&[(
+				"main.css",
+				"@import url(https://example.com/x.css) layer(low);\n@layer high, low;\n",
+			)],
+		);
+		assert_eq!(
+			found,
+			[
+				"main.css: @layer high, low; does not set this order: the layers are in the order low, high, because @import url(https://example.com/x.css) layer(low); (main.css) declares low first"
+			]
+		);
+		// A remote import inside a layered import is in that layer.
+		let inside = warnings_of(
+			"order-remote-inside",
+			&[
+				(
+					"main.css",
+					"@import 'r.css' layer(low);\n@layer high, low;\n",
+				),
+				("r.css", "@import url(https://example.com/x.css);\n"),
+			],
+		);
+		assert_eq!(
+			inside,
+			[
+				"main.css: @layer high, low; does not set this order: the layers are in the order low, high, because @import 'r.css' layer(low); (main.css) declares low first"
+			]
+		);
+	}
+
+	#[test]
+	fn the_conditions_decide_whether_the_order_is_or_can_be() {
+		let import = warnings_of(
+			"order-print",
+			&[(
+				"main.css",
+				"@import 'a.css' layer(low) print;\n@import 'b.css' layer(high);\n@layer high, low;\n",
+			)],
+		);
+		assert_eq!(
+			import,
+			[
+				"main.css: @layer high, low; does not set this order: the layers can be in the order low, high, because @import 'a.css' layer(low) print; (main.css) declares low first"
+			]
+		);
+		let block = warnings_of(
+			"order-print-block",
+			&[
+				("main.css", "@import 'z.css';\n@layer w, z;\n"),
+				("z.css", "@media print {\n@layer z {\na{b:c}\n}\n}\n"),
+			],
+		);
+		assert_eq!(
+			block,
+			[
+				"main.css: @layer w, z; does not set this order: the layers can be in the order z, w, because @import 'z.css'; (main.css) declares z first"
+			]
+		);
+		// Under `print`, `high` is declared first and the order holds.
+		let held = warnings_of(
+			"order-print-earlier",
+			&[(
+				"main.css",
+				"@import 'b.css' layer(high) print;\n@import 'a.css' layer(low);\n@layer high, low;\n",
+			)],
+		);
+		assert_eq!(
+			held,
+			[
+				"main.css: @layer high, low; does not set this order: the layers can be in the order low, high, because @import 'a.css' layer(low); (main.css) declares low first"
+			]
+		);
+		// Under `print`, `low` is still declared first: the condition changes
+		// nothing.
+		let lost = warnings_of(
+			"order-print-both",
+			&[(
+				"main.css",
+				"@import 'a.css' layer(low) print;\n@import 'b.css' layer(high) print;\n@import 'a.css' layer(low);\n@layer high, low;\n",
+			)],
+		);
+		assert_eq!(
+			lost,
+			[
+				"main.css: @layer high, low; does not set this order: the layers are in the order low, high, because @import 'a.css' layer(low); (main.css) declares low first"
+			]
+		);
+		// Under `print`, `b` is declared in front of `c`: the order is another.
+		let between = warnings_of(
+			"order-print-between",
+			&[(
+				"main.css",
+				"@import 'a.css' layer(a);\n@import 'b.css' layer(b) print;\n@layer c, b, a;\n",
+			)],
+		);
+		assert_eq!(
+			between,
+			[
+				"main.css: @layer c, b, a; does not set this order: the layers can be in the order a, c, b, because @import 'a.css' layer(a); (main.css) declares a first"
+			]
+		);
+		// The statement is under the condition of its file: wherever it applies,
+		// the order is overridden.
+		let own = warnings_of(
+			"order-own-condition",
+			&[
+				("main.css", "@import 'in.css' screen;\n"),
+				("in.css", "@import 'a.css' layer(p);\n@layer q, p;\n"),
+			],
+		);
+		assert_eq!(
+			own,
+			[
+				"in.css: @layer q, p; does not set this order: the layers are in the order p, q, because @import 'a.css' layer(p); (in.css) declares p first (bundled into main.css)"
+			]
+		);
+	}
+
+	#[test]
+	fn each_statement_whose_order_is_overridden_is_reported() {
+		let found = warnings_of(
+			"order-two-files",
+			&[
+				(
+					"main.css",
+					"@import 'a.css' layer(low);\n@import 's.css';\n@import 't.css';\n",
+				),
+				("s.css", "@layer high, low;\n"),
+				("t.css", "@layer high, low;\n"),
+			],
+		);
+		assert_eq!(
+			found,
+			[
+				"s.css: @layer high, low; does not set this order: the layers are in the order low, high, because @import 'a.css' layer(low); (main.css) declares low first (bundled into main.css)",
+				"t.css: @layer high, low; does not set this order: the layers are in the order low, high, because @import 'a.css' layer(low); (main.css) declares low first (bundled into main.css)"
+			]
+		);
+		// A statement that holds does not answer for one with other names.
+		let later = warnings_of(
+			"order-after-held",
+			&[(
+				"main.css",
+				"@import 'a.css' layer(low);\n@layer low, high;\n@layer high, low;\n",
+			)],
+		);
+		assert!(later.is_empty(), "{later:?}");
+		let other = warnings_of(
+			"order-held-other",
+			&[(
+				"main.css",
+				"@import 'a.css' layer(low);\n@layer base, high;\n@layer extra, low;\n",
+			)],
+		);
+		assert_eq!(
+			other,
+			[
+				"main.css: @layer extra, low; does not set this order: the layers are in the order low, extra, because @import 'a.css' layer(low); (main.css) declares low first"
+			]
+		);
+	}
+
+	#[test]
+	fn a_remote_sheet_in_front_leaves_the_order_open() {
+		let found = warnings_of(
+			"order-unsure",
+			&[(
+				"main.css",
+				"@import url(https://example.com/x.css);\n@import 'a.css' layer(low);\n@layer high, low;\n",
+			)],
+		);
+		assert_eq!(
+			found,
+			[
+				"main.css: @layer high, low; does not set this order: the layers can be in the order low, high, because @import 'a.css' layer(low); (main.css) declares low first"
+			]
+		);
+		// A sheet in the layer `w` declares nothing outside it.
+		let elsewhere = warnings_of(
+			"order-remote-elsewhere",
+			&[(
+				"main.css",
+				"@import url(https://example.com/x.css) layer(w);\n@import 'a.css' layer(low);\n@layer high, low;\n",
+			)],
+		);
+		assert_eq!(
+			elsewhere,
+			[
+				"main.css: @layer high, low; does not set this order: the layers are in the order low, high, because @import 'a.css' layer(low); (main.css) declares low first"
+			]
+		);
+	}
+
+	#[test]
+	fn a_layer_order_warning_is_one_line_with_the_names_rebuilt() {
+		let found = warnings_of(
+			"order-lines",
+			&[(
+				"main.css",
+				"@import url('a.css')\n\tlayer(low);\n@layer high, /* c */\n  low;\n",
+			)],
+		);
+		assert_eq!(
+			found,
+			[
+				"main.css: @layer high, low; does not set this order: the layers are in the order low, high, because @import url('a.css') layer(low); (main.css) declares low first"
+			]
+		);
+	}
+
+	#[test]
+	fn one_import_that_declared_two_layers_first_is_named_once() {
+		let found = warnings_of(
+			"order-one-import",
+			&[
+				("main.css", "@import 'z.css';\n@layer c, b, a;\n"),
+				("z.css", "@layer a { a{b:c} }\n@layer b { b{b:c} }\n"),
+			],
+		);
+		assert_eq!(
+			found,
+			[
+				"main.css: @layer c, b, a; does not set this order: the layers are in the order a, b, c, because @import 'z.css'; (main.css) declares a and b first"
+			]
+		);
+	}
+
+	#[test]
+	fn two_spellings_of_a_name_are_one_layer() {
+		let escaped = warnings_of(
+			"order-spelled",
+			&[("main.css", "@import 'a.css' layer(a);\n@layer b, \\61;\n")],
+		);
+		assert_eq!(
+			escaped,
+			[
+				"main.css: @layer b, a; does not set this order: the layers are in the order a, b, because @import 'a.css' layer(a); (main.css) declares a first"
+			]
+		);
+		// The space that ends a hex escape is not a part of the name.
+		let hex = warnings_of(
+			"order-spelled-hex",
+			&[(
+				"main.css",
+				"@import 'a.css' layer(\\31 );\n@layer low, \\31 ;\n",
+			)],
+		);
+		assert_eq!(
+			hex,
+			[
+				"main.css: @layer low, \\31 ; does not set this order: the layers are in the order \\31 , low, because @import 'a.css' layer(\\31 ); (main.css) declares \\31  first"
+			]
+		);
+	}
+
+	#[test]
 	fn an_identifier_is_written_one_way() {
 		for (written, one) in [
 			(r"\61", "a"),
@@ -2312,6 +3163,220 @@ mod tests {
 	}
 
 	#[test]
+	fn what_a_url_is_and_what_a_name_orders() {
+		// `image-url(` is not `url(`, and `\)` does not end an address.
+		for (name, rule) in [
+			("order-image-url", "a{b:image-url(/* ) } */ c)}"),
+			("order-escaped-paren", "a{background:url(x\\)/*.png)}"),
+		] {
+			let found = warnings_of(
+				name,
+				&[
+					("main.css", "@import 'r.css';\n@layer w, z;\n"),
+					("r.css", &format!("{rule}\n@layer z {{ a{{b:c}} }}\n")),
+				],
+			);
+			assert_eq!(
+				found,
+				[
+					"main.css: @layer w, z; does not set this order: the layers are in the order z, w, because @import 'r.css'; (main.css) declares z first"
+				],
+				"{name}"
+			);
+		}
+		// A quoted address is a string: what follows the string is read on.
+		let dir = Dir::new("url-quoted");
+		dir.write("a.css", "a{b:c}\n");
+		let entry = dir.write(
+			"main.css",
+			"@import url(\"https://example.com/a)/*.css\");\n@import 'a.css';\n",
+		);
+		let css = bundle(&entry, &[]).unwrap().css;
+		assert!(css.contains("a{b:c}") && !css.contains("'a.css'"), "{css}");
+
+		for (name, main, message) in [
+			(
+				"order-repeated",
+				"@import 'a.css' layer(low);\n@layer high, low, high;\n",
+				"main.css: @layer high, low, high; does not set this order: the layers are in the order low, high, because @import 'a.css' layer(low); (main.css) declares low first",
+			),
+			(
+				"order-deepest",
+				"@import 'a.css' layer(a.x);\n@layer b, a.y, a.x;\n",
+				"main.css: @layer b, a.y, a.x; does not set this order: the layers are in the order a.x, a.y, b, because @import 'a.css' layer(a.x); (main.css) declares a.x first",
+			),
+			(
+				"order-all-in-front",
+				"@import 'a.css' layer(q);\n@import 'b.css' layer(r);\n@import 'a.css' layer(p);\n@layer p, q, r;\n",
+				"main.css: @layer p, q, r; does not set this order: the layers are in the order q, r, p, because @import 'a.css' layer(q); (main.css) declares q first and @import 'b.css' layer(r); (main.css) declares r first",
+			),
+			(
+				"order-remote-behind",
+				"@import 'a.css' layer(low);\n@import url(https://example.com/x.css);\n@layer high, low;\n",
+				"main.css: @layer high, low; does not set this order: the layers are in the order low, high, because @import 'a.css' layer(low); (main.css) declares low first",
+			),
+		] {
+			assert_eq!(
+				warnings_of(name, &[("main.css", main)]),
+				[message],
+				"{name}"
+			);
+		}
+		let outer = warnings_of(
+			"order-two-outer",
+			&[
+				("main.css", "@import 'in.css' layer(y.z);\n"),
+				("in.css", "@import 'a.css' layer(p);\n@layer q, p;\n"),
+			],
+		);
+		assert_eq!(
+			outer,
+			[
+				"in.css: @layer q, p; does not set this order: the layers are in the order p, q, because @import 'a.css' layer(p); (in.css) declares p first (bundled into main.css inside layer y.z)"
+			]
+		);
+		// Where the statement applies, `low` is declared first whatever else holds.
+		let screen = warnings_of(
+			"order-screen",
+			&[
+				(
+					"main.css",
+					"@import 'a.css' layer(low) screen;\n@import 'b.css' layer(high) print;\n@import 'in.css' screen;\n",
+				),
+				("in.css", "@layer high, low;\n"),
+			],
+		);
+		assert_eq!(
+			screen,
+			[
+				"in.css: @layer high, low; does not set this order: the layers are in the order low, high, because @import 'a.css' layer(low) screen; (main.css) declares low first (bundled into main.css)"
+			]
+		);
+	}
+
+	#[test]
+	fn a_condition_under_which_a_statement_declares_a_layer_is_judged_too() {
+		// Without `print`, `@layer low;` alone puts `low` first. Under it, the
+		// statements would put `high` first, and the import puts `low` first.
+		let found = warnings_of(
+			"order-condition-statement",
+			&[
+				(
+					"main.css",
+					"@import 'a.css' layer(low);\n@import 'h.css' print;\n@layer low;\n@layer high, low;\n",
+				),
+				("h.css", "@layer high;\n"),
+			],
+		);
+		assert_eq!(
+			found,
+			[
+				"main.css: @layer high, low; does not set this order: the layers are in the order low, high, because @import 'a.css' layer(low); (main.css) declares low first"
+			]
+		);
+	}
+
+	#[test]
+	fn an_order_that_no_hoisted_statement_names_is_not_reported() {
+		let cases: [(&str, &[(&str, &str)]); 12] = [
+			(
+				"the order written in two statements",
+				&[(
+					"main.css",
+					"@import 'a.css' layer(low);\n@layer high;\n@layer low;\n",
+				)],
+			),
+			(
+				"a statement against a statement",
+				&[(
+					"main.css",
+					"@layer a, b;\n@import 'a.css' layer(a);\n@layer b, a;\n",
+				)],
+			),
+			(
+				"the statement of an imported file first",
+				&[
+					("main.css", "@import 'l.css';\n@layer a, b;\n"),
+					("l.css", "@layer b, a;\n"),
+				],
+			),
+			(
+				"a statement after a rule",
+				&[(
+					"main.css",
+					"@import 'a.css' layer(low);\nx{y:z}\n@layer high, low;\n",
+				)],
+			),
+			(
+				"a statement after a rule in an imported file",
+				&[
+					(
+						"main.css",
+						"@import 'a.css' layer(low);\n@import 'r.css';\n",
+					),
+					("r.css", "x{y:z}\n@layer high, low;\n"),
+				],
+			),
+			(
+				"a statement in a media query",
+				&[
+					(
+						"main.css",
+						"@import 'a.css' layer(low);\n@import 'r.css';\n",
+					),
+					("r.css", "@media print { @layer high, low; }\n"),
+				],
+			),
+			(
+				"a statement in a file of an anonymous layer",
+				&[
+					("main.css", "@import 'in.css' layer;\n"),
+					("in.css", "@import 'a.css' layer(p);\n@layer q, p;\n"),
+				],
+			),
+			(
+				"a statement with a name that is not one",
+				&[(
+					"main.css",
+					"@import 'a.css' layer(low);\n@layer high x, low;\n",
+				)],
+			),
+			(
+				"a statement with a keyword for a name",
+				&[(
+					"main.css",
+					"@import 'a.css' layer(low);\n@layer high, low, initial;\n",
+				)],
+			),
+			(
+				"a keyword written with an escape",
+				&[(
+					"main.css",
+					"@import 'a.css' layer(low);\n@layer high, low, \\69 nitial;\n",
+				)],
+			),
+			(
+				"two names that a comment joins",
+				&[(
+					"main.css",
+					"@import 'a.css' layer(low);\n@layer hi/**/gh, low;\n",
+				)],
+			),
+			(
+				"a name over two lines",
+				&[(
+					"main.css",
+					"@import 'a.css' layer(low);\n@layer high\nx, low;\n",
+				)],
+			),
+		];
+		for (i, (case, files)) in cases.iter().enumerate() {
+			let found = warnings_of(&format!("order-unnamed-{i}"), files);
+			assert!(found.is_empty(), "{case}: {found:?}");
+		}
+	}
+
+	#[test]
 	fn a_statement_in_the_wrong_case_after_a_rule_says_why_it_is_left_out() {
 		assert_eq!(
 			warnings_of(
@@ -2322,6 +3387,83 @@ mod tests {
 				"main.css: @import statements must precede all other statements (besides @charset or empty @layer) and be consecutive: @IMPORT 'a.css';"
 			]
 		);
+	}
+
+	#[test]
+	fn a_layer_order_that_holds_is_not_reported() {
+		let cases: [(&str, &[(&str, &str)]); 10] = [
+			(
+				"same order",
+				&[(
+					"main.css",
+					"@import 'a.css' layer(low);\n@import 'b.css' layer(high);\n@layer low, high;\n",
+				)],
+			),
+			(
+				"in front of the imports",
+				&[(
+					"main.css",
+					"@layer high, low;\n@import 'a.css' layer(low);\n@import 'b.css' layer(high);\n",
+				)],
+			),
+			(
+				"no name declared before",
+				&[(
+					"main.css",
+					"@import 'a.css' layer(one);\n@layer two, three;\n",
+				)],
+			),
+			(
+				"a statement of an imported file behind an import",
+				&[
+					(
+						"main.css",
+						"@import 'a.css' layer(base);\n@import 'l.css' layer(y);\n",
+					),
+					("l.css", "@layer p, q;\n.l{b:c}\n"),
+				],
+			),
+			(
+				"a remote import between layered imports",
+				&[(
+					"main.css",
+					"@import 'a.css' layer(b);\n@import url(https://example.com/x.css);\n@import 'b.css' layer(a);\n@layer b, a;\n",
+				)],
+			),
+			(
+				"an anonymous layer in front",
+				&[
+					("main.css", "@import 'z.css' layer;\n@layer w, z;\n"),
+					("z.css", "@layer z {\na{b:c}\n}\n"),
+				],
+			),
+			(
+				"a name written twice",
+				&[("main.css", "@import 'a.css' layer(a);\n@layer a, b, a;\n")],
+			),
+			(
+				"a layer and its parent",
+				&[("main.css", "@import 'a.css' layer(a.x);\n@layer a.x, a;\n")],
+			),
+			(
+				"a parent that a name in front has declared already",
+				&[(
+					"main.css",
+					"@import 'a.css' layer(a.z);\n@layer b;\n@layer a.x, b, a.y;\n",
+				)],
+			),
+			(
+				"the order of an imported file written in front of its import",
+				&[
+					("main.css", "@layer y.q, y.p;\n@import 'in.css' layer(y);\n"),
+					("in.css", "@import 'a.css' layer(p);\n@layer q, p;\n"),
+				],
+			),
+		];
+		for (i, (case, files)) in cases.iter().enumerate() {
+			let found = warnings_of(&format!("order-holds-{i}"), files);
+			assert!(found.is_empty(), "{case}: {found:?}");
+		}
 	}
 
 	#[test]
