@@ -6,7 +6,16 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import {
+	afterAll,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	test,
+	vi,
+	onTestFinished,
+} from 'vitest';
 
 import { prepareSync, type SyncEditor } from './session.js';
 
@@ -156,6 +165,17 @@ describe('prepareSync (import)', () => {
 			kind: 'review',
 			direction: 'import',
 			summary: { gitUnavailable: true, unsaved: [] },
+		});
+	});
+
+	test('tells that git did not answer, apart from there being no repository', async () => {
+		writeFileSync(path.join(dir, 'git'), '#!/bin/sh\nkill -9 $$\n', { mode: 0o755 });
+		vi.stubEnv('PATH', dir);
+		onTestFinished(() => void vi.unstubAllEnvs());
+		const prepared = await prepare('export default { read: async () => [] };');
+		expect(prepared).toMatchObject({
+			kind: 'review',
+			summary: { gitUnavailable: true, gitDidNotAnswer: true, unsaved: [] },
 		});
 	});
 });

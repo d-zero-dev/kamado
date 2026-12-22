@@ -313,7 +313,7 @@ async function prepareRun(
 		};
 	}
 	// A cancel asked while the script ran, or after it returned and before this, ends the sync here.
-	const { unsaved, gitUnavailable } = await findUnsaved({
+	const { unsaved, gitUnavailable, gitDidNotAnswer } = await findUnsaved({
 		cwd: request.cwd,
 		inputDir: snapshot.inputDir,
 		files: found.filesAtRisk,
@@ -328,6 +328,7 @@ async function prepareRun(
 			...found.summary,
 			unsaved,
 			...(gitUnavailable ? { gitUnavailable } : {}),
+			...(gitDidNotAnswer ? { gitDidNotAnswer } : {}),
 		},
 		apply: () => applyEdits(editor, found.edits),
 	};

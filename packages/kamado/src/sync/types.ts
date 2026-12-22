@@ -269,9 +269,16 @@ export interface SyncSummary {
 	readonly unsaved: readonly string[];
 	/**
 	 * Set when git cannot tell (it is not there, the directory is not a repository, or nothing is
-	 * committed yet): then no file of the sync can be brought back by git.
+	 * committed yet, or it did not answer): then no file of the sync is known to be one git can
+	 * bring back.
 	 */
 	readonly gitUnavailable?: boolean;
+	/**
+	 * Set with {@link SyncSummary.gitUnavailable} when git took too long, was stopped or failed
+	 * (and it is not that there is no git, no repository or no commit): whether it can bring the
+	 * files back is not known.
+	 */
+	readonly gitDidNotAnswer?: boolean;
 }
 
 /**

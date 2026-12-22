@@ -6,7 +6,16 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import {
+	afterAll,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	test,
+	vi,
+	onTestFinished,
+} from 'vitest';
 
 import { createUiApp, TOKEN_HEADER } from '../ui/app.js';
 
@@ -418,6 +427,16 @@ describe('review and apply (import)', () => {
 			unsaved: { total: 0, listed: [] },
 			gitUnavailable: true,
 		});
+	});
+
+	test('tells the screen that git did not answer', async () => {
+		writeFileSync(path.join(dir, 'git'), '#!/bin/sh\nkill -9 $$\n', { mode: 0o755 });
+		vi.stubEnv('PATH', dir);
+		onTestFinished(() => void vi.unstubAllEnvs());
+		const sync = controllerOf({ gone: 'export default { read: async () => [] };' });
+		const id = started(sync, 'gone');
+		const done = await finished(sync, id);
+		expect(done.summary).toMatchObject({ gitUnavailable: true, gitDidNotAnswer: true });
 	});
 
 	test('applies what was shown, once, and tells how many edits were made', async () => {
