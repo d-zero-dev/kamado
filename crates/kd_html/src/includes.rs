@@ -121,6 +121,9 @@ pub struct Report {
 	pub warnings: Vec<String>,
 	/// How many includes were read and expanded (nested ones included).
 	pub expansions: usize,
+	/// Whether a file that was read has `@include(` in it, so a comment that the page's
+	/// own text does not have may be in the tree now.
+	pub read_include_comment: bool,
 }
 
 // ----- paths (POSIX strings) -----
@@ -504,6 +507,9 @@ fn expand(
 				}
 			},
 		};
+		if !report.read_include_comment {
+			report.read_include_comment = may_have_include_comment(&text);
+		}
 		let source = parse(&text);
 		let nodes = match rule {
 			Include::BurgerEditorImport { .. } => burger_nodes(doc, &source, &bge.container),
@@ -568,6 +574,65 @@ fn remove_site(doc: &mut Document, rule: &Include, site: &Site) {
 		}
 		_ => doc.detach(site.node),
 	}
+}
+
+/// A cheap test on a text, which keeps the walk of [`include_comments`] off the trees
+/// that cannot have the comment.
+///
+/// # Example
+///
+/// ```
+/// assert!(kd_html::includes::may_have_include_comment("<!-- @include(/a.html) -->"));
+/// assert!(!kd_html::includes::may_have_include_comment("<p>a</p>"));
+/// ```
+#[must_use]
+pub fn may_have_include_comment(text: &str) -> bool {
+	text.contains("@include(")
+}
+
+/// The `<!-- @include(PATH) -->` comments in `doc` with their paths, in document order:
+/// the comments an [`Include::IncludeComment`] would expand. For a page that has no such
+/// rule, where they stay in the output without a trace of a failure.
+///
+/// # Example
+///
+/// ```
+/// let doc = kd_html::parser::parse("<!-- @include(/a.html) -->");
+/// assert_eq!(kd_html::includes::include_comments(&doc)[0].1, "/a.html");
+/// ```
+#[must_use]
+pub fn include_comments(doc: &Document) -> Vec<(NodeId, String)> {
+	all_nodes(doc, ROOT)
+		.into_iter()
+		.filter_map(|node| {
+			let path = comment_text(doc, node).and_then(include_comment_path)?;
+			Some((node, path))
+		})
+		.collect()
+}
+
+/// The paths of the comments of [`include_comments`] that are still in `doc` (a later
+/// change of the tree may have removed one), each once, in the order given.
+///
+/// # Example
+///
+/// ```
+/// let mut doc = kd_html::parser::parse("<!-- @include(/a.html) --><!-- @include(/a.html) -->");
+/// let comments = kd_html::includes::include_comments(&doc);
+/// assert_eq!(kd_html::includes::paths_still_in(&doc, &comments), ["/a.html"]);
+/// doc.detach(comments[0].0);
+/// doc.detach(comments[1].0);
+/// assert!(kd_html::includes::paths_still_in(&doc, &comments).is_empty());
+/// ```
+#[must_use]
+pub fn paths_still_in(doc: &Document, comments: &[(NodeId, String)]) -> Vec<String> {
+	let mut paths: Vec<String> = Vec::new();
+	for (node, path) in comments {
+		if attached(doc, *node, ROOT) && !paths.contains(path) {
+			paths.push(path.clone());
+		}
+	}
+	paths
 }
 
 /// Expands every include rule in `doc`.
