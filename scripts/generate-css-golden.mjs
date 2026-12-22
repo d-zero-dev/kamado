@@ -3,7 +3,7 @@
  * `css-golden-cases.mjs` and what cssnano (kamado v2's options) makes of
  * them, as `crates/kd_css/tests/golden/<n>.in` / `.out` (`__ERROR__` for an
  * input cssnano rejects). Run it when the version of cssnano is moved
- * (`docs/v3/development.md`, "v2 の oracle"):
+ * (`docs/v3/development.md`, "v2のoracle"):
  * `node scripts/generate-css-golden.mjs`.
  */
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';

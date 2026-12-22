@@ -7,7 +7,7 @@
  *
  * Source of truth: `node_modules/prettier-v2/plugins/html.mjs`, the prettier
  * that the published v2 pins (`prettier-v2` is an alias of it: `docs/v3/development.md`,
- * "v2 の oracle"; `yarn lint` formats with oxfmt). The
+ * "v2のoracle"; `yarn lint` formats with oxfmt). The
  * two tables are found by their first entries rather than by variable names,
  * which the bundle mangles. A prettier change that alters the structure makes
  * this script fail loudly instead of writing a wrong table.
