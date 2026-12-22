@@ -292,6 +292,10 @@ yarn vitest run packages/@kamado-io/oxlint    # ルールのspecと、実際のo
 
 手作業で公開したバージョンにはprovenanceが付かない（npmがprovenanceを付けるのは、CIのOIDCで公開したときだけである）。次のバージョンからは、Release PRをマージすると、同じワークフローがprovenance付きで公開する。
 
+## 必須チェック`ci-ok`
+
+`.github/workflows/test.yml`の`ci-ok`は、`needs`のジョブの`test`が`success`で、`commit-check`が`success`か、PR以外のイベントでの`skipped`のときだけ成功する。`commit-check`はPRでだけ実行するので、merge queueと`sync/**`では`skipped`になる。`needs`に条件付きのジョブを足すときは、スクリプトの`skipped`を許す例外にも足す。ランナーが割り当てられずに実行されなかったジョブは、`needs.*.result`の`failure`/`cancelled`に現れないことがあるので、この実行のジョブの`conclusion`もAPIで読む。ジョブidで照合するので、`needs`のジョブには`name:`・matrix・`uses:`を付けない。`lines-check`（単独で必須チェック）と`ci-ok`以外のジョブは、すべて`needs`に入れる（specが検査する）。`scripts/ci-ok.spec.ts`がこのスクリプトを`bash`と`jq`で実行するので、`yarn test`には`jq`が必要である。
+
 ## lint
 
 `yarn lint`（修正あり）と`yarn lint:check`（修正なし。CI）は、oxlint（型情報つき）、stylelint、markuplint、oxfmt、textlint、rustfmt、clippyをこの順に実行する。ESLint・Prettier・cspellは使わない。
