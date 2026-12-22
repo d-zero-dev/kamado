@@ -351,6 +351,7 @@ const sheetGroups = {
 		'a{b{c:d}width:0%}',
 		'a{-webkit-animation-name:RED}',
 	],
+	'names of view transition groups': ['a{view-transition-group:RED}'],
 };
 
 /**
