@@ -1211,7 +1211,8 @@ uiClose(handle)                    → { warning }
   - 値をJSONにできない戻り値は、この検査の前に、スクリプトの失敗（下の⑤）になる
   - 編集できないキー（上の「編集できないもの」）の値の変更・削除
 - 差分の確認: 適用の前に、差分の要約（追加・削除・URLの移動・ファイルの移動・仮想化・実体化・メタの変更の種類ごとの件数と一覧）を表示し、全体について1回だけ承認を求める（1件ずつは選べない）。差分がなければ確認せずに成功にする
-  - 未コミットの警告の対象は、削除・仮想化・移動（URLの移動を含む）で変更するファイル（ページのファイルとsidecar）と、同期が書き換える`pages.overrides`である。これらに未コミットの変更（追跡していないファイルと、gitの対象外のファイルも含む）があれば、その件数と名前を警告に表示する。gitが使えないときとHEADがないときは「gitで戻せない」と表示する
+  - 未コミットの警告の対象は、削除・仮想化・移動（URLの移動を含む）で変更するファイル（ページのファイルとsidecar）と、同期が書き換える`pages.overrides`である。これらに未コミットの変更（追跡していないファイルと、gitの対象外のファイルも含む）があれば、その件数と名前を警告に表示する。gitが使えないときとHEADがないときは「gitで戻せない」と表示する。gitへの問い合わせが時間切れなどで停止されたときと、「gitがない・リポジトリではない・コミットがない」以外の理由で失敗したときは、「gitで戻せるかは分からない」と表示し、`git status`で確かめるよう案内する
+  - 取り込みの適用後は、戻し方（`git restore`で変更と削除を戻し、追加されたファイルを消す）を表示する。上の未コミットの警告の対象のうち、適用前の内容をgitで戻せないファイルがあれば、その名前と、追加されたファイルがその移動先かもしれないことを表示する（`kamado sync --yes`では適用前の警告が出ないため）。gitで戻せないときと、戻せるか分からないときは、戻し方の代わりにそのことを表示する
   - 同期が`pages.overrides`を書き換えるのは、次の場合である
     - 仮想ページを削除する・追加する・仮想化する・実体化するとき
     - 仮想ページのキーを変更するとき
@@ -1311,7 +1312,7 @@ uiClose(handle)                    → { warning }
     - `diffed`と`targets`は書き出しのときの項目。`read`がなければ`diffed`は`false`で`summary`は空になる。`targets`は書き出すページ数
     - `phase`は、`failed`では`read`か`write`、`cancelled`では`write`のときだけ含まれる（書き出し先への書き込みが途中で終わっている可能性がある）
     - `log`は`after`番目以降の、保持している行で、画面がポーリングで取得する。1,000行まで保持し、古い行は破棄して、破棄した行数を`dropped`で返す
-    - `failure`は`{ "message", "stack" }`、`problems`は`{ "total", "listed" }`（`listed`は200件まで）、`summary`は`{ "counts", "total", "unsaved": { "total", "listed" }, "gitUnavailable" }`（`unsaved.listed`は50件まで）、`applied`は`{ "count" }`、`refused`は`{ "code", "message", "failures": { "total", "listed" } }`（`listed`は50件まで）
+    - `failure`は`{ "message", "stack" }`、`problems`は`{ "total", "listed" }`（`listed`は200件まで）、`summary`は`{ "counts", "total", "unsaved": { "total", "listed" }, "gitUnavailable", "gitDidNotAnswer"? }`（`unsaved.listed`は50件まで。`gitDidNotAnswer`はgitが応答しなかったときだけ`true`で含める）、`applied`は`{ "count" }`、`refused`は`{ "code", "message", "failures": { "total", "listed" } }`（`listed`は50件まで）
   - `GET /api/sync/changes?id&kind&offset&limit`は、`kind`（`deleted`・`movedUrl`・`movedFile`・`virtualized`・`materialized`・`added`・`meta`）の差分を、`{ "total", "changes": [...] }`で返す。`limit`は1〜500の範囲に丸め、既定は100。未知の`id`と未知の`kind`は`404`、数値でない`offset`・`limit`は`400`
   - `POST /api/sync/apply`は`{ "id" }`だけを受け取り、サーバーが保持している編集を適用して、状態（`/state`と同じ形式）を返す（編集はブラウザから受け取らない）。取り込みでは適用して`applied`などを返し、書き出しでは`write`を開始して`writing`を返す（完了は`/state`で確認する）。確認待ちでなければ`409`の`notReady`、未知の`id`は`404`。1回適用すると、保持している編集は破棄する
   - `POST /api/sync/cancel`は`{ "id" }`を受け取り、`{ "cancelled": true | false }`を返す。`running`と`writing`では子プロセスを停止する。`review`では、保持している結果を破棄し、待機している子プロセスを停止する（状態は`cancelled`になる）。確認待ちのまま次の`run`を開始した場合も、前の実行の確認待ちは破棄する

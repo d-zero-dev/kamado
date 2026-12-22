@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest';
 
+import { translator } from '../i18n/translate.js';
+
 import {
 	firstTab,
 	hiddenLines,
@@ -9,6 +11,9 @@ import {
 	NO_LOG,
 	operationLabel,
 	tabsOf,
+	appliedEnd,
+	appliedStatus,
+	appliedWarns,
 } from './sync.js';
 
 const ZERO = {
@@ -143,5 +148,133 @@ describe('mergeLog', () => {
 		});
 		expect(hiddenLines(dropped)).toBe(25);
 		expect(hiddenLines(NO_LOG)).toBe(0);
+	});
+});
+
+describe('appliedEnd', () => {
+	const state = {
+		id: '1',
+		name: 'import',
+		status: 'applied',
+		log: [],
+		next: 0,
+		dropped: 0,
+		direction: 'import',
+		applied: { count: 2 },
+	} as const;
+	const summary = {
+		counts: {
+			added: 0,
+			deleted: 0,
+			movedUrl: 0,
+			movedFile: 0,
+			virtualized: 0,
+			materialized: 0,
+			meta: 2,
+		},
+		total: 2,
+		unsaved: { total: 1, listed: ['a.html'] },
+		gitUnavailable: false,
+	};
+
+	test('carries what git cannot bring back, from the summary', () => {
+		expect(appliedEnd('Import', { ...state, summary })).toEqual({
+			kind: 'applied',
+			name: 'Import',
+			count: 2,
+			direction: 'import',
+			gitUnavailable: false,
+			unsaved: { total: 1, listed: ['a.html'] },
+		});
+		expect(
+			appliedEnd('Import', { ...state, summary: { ...summary, gitUnavailable: true } })
+				.gitUnavailable,
+		).toBe(true);
+		expect(
+			appliedEnd('Import', {
+				...state,
+				summary: { ...summary, gitUnavailable: true, gitDidNotAnswer: true },
+			}).gitDidNotAnswer,
+		).toBe(true);
+	});
+
+	test('has no count and no file where the state tells none', () => {
+		const { applied: _, ...bare } = state;
+		expect(appliedEnd('Import', bare)).toMatchObject({
+			count: 0,
+			gitUnavailable: false,
+			unsaved: { total: 0, listed: [] },
+		});
+	});
+});
+
+describe('appliedStatus', () => {
+	const t = translator('en');
+	const end = {
+		kind: 'applied',
+		name: 'Import',
+		count: 2,
+		direction: 'import',
+		gitUnavailable: false,
+		unsaved: { total: 0, listed: [] },
+	} as const;
+
+	test('tells how to undo an import', () => {
+		expect(appliedStatus(end, t)).toBe(t('sync.applied', { name: 'Import', count: 2 }));
+		expect(appliedStatus({ ...end, direction: undefined }, t)).toBe(
+			t('sync.applied', { name: 'Import', count: 2 }),
+		);
+	});
+
+	test('does not tell to use git where git cannot bring the files back', () => {
+		expect(appliedStatus({ ...end, gitUnavailable: true }, t)).toBe(
+			t('sync.appliedNoGit', { name: 'Import', count: 2 }),
+		);
+	});
+
+	test('does not say what git can do when it did not answer', () => {
+		expect(
+			appliedStatus({ ...end, gitUnavailable: true, gitDidNotAnswer: true }, t),
+		).toBe(t('sync.appliedGitDidNotAnswer', { name: 'Import', count: 2 }));
+	});
+
+	test('says nothing of git after an export', () => {
+		expect(appliedStatus({ ...end, direction: 'export', gitUnavailable: true }, t)).toBe(
+			t('sync.exported', { name: 'Import', count: 2 }),
+		);
+	});
+
+	test('names the files git cannot bring back, and counts those the server did not list', () => {
+		const listed = Array.from({ length: 50 }, (_, i) => `f${i}.html`);
+		expect(appliedStatus({ ...end, unsaved: { total: 60, listed } }, t)).toBe(
+			t('sync.appliedUnsaved', {
+				name: 'Import',
+				count: 2,
+				files: 60,
+				names: `${listed.join(', ')}, and 10 more`,
+			}),
+		);
+		const ja = translator('ja');
+		expect(appliedStatus({ ...end, unsaved: { total: 2, listed: ['a', 'b'] } }, ja)).toBe(
+			ja('sync.appliedUnsaved', { name: 'Import', count: 2, files: 2, names: 'a、b' }),
+		);
+	});
+});
+
+describe('appliedWarns', () => {
+	const none = { total: 0, listed: [] };
+	const fine = { direction: 'import', gitUnavailable: false, unsaved: none } as const;
+
+	test('is so where an import left something git may not bring back', () => {
+		expect(appliedWarns({ ...fine, gitUnavailable: true })).toBe(true);
+		expect(appliedWarns({ ...fine, gitDidNotAnswer: true })).toBe(true);
+		expect(appliedWarns({ ...fine, unsaved: { total: 1, listed: ['a'] } })).toBe(true);
+	});
+
+	test('is not so for an import git can undo, nor for an export', () => {
+		expect(appliedWarns(fine)).toBe(false);
+		expect(appliedWarns({ ...fine, direction: 'export', gitUnavailable: true })).toBe(
+			false,
+		);
 	});
 });

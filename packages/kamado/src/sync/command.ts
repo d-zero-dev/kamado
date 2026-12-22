@@ -178,6 +178,46 @@ function nothingDone(direction: 'import' | 'export' | undefined): string {
 }
 
 /**
+ * The files of a warning as one text.
+ * @param files - The files, relative to `dir.input`
+ * @param all - Names every one of them, and not {@link MAX_NAMED} with a count of the rest
+ */
+function namedFiles(files: readonly string[], all: boolean): string {
+	const named = (all ? files : files.slice(0, MAX_NAMED)).map((file) =>
+		showControls(file),
+	);
+	const more =
+		!all && files.length > MAX_NAMED ? `, and ${files.length - MAX_NAMED} more` : '';
+	return `${named.join(', ')}${more}`;
+}
+
+/**
+ * What to do with the files after an import. `git reset` is not what undoes it: without `--hard`
+ * it leaves the files as they are, and `--hard` also loses the changes that are not of the sync
+ * and keeps the files the sync added. Why what git cannot bring back is said again: with `--yes`
+ * the warning of the confirmation was not shown, and `git restore` does not give back what a
+ * file held that was not committed.
+ * @param summary - What the sync applied
+ */
+function afterApply(summary: SyncSummary): string {
+	if (summary.gitDidNotAnswer === true) {
+		return 'git failed or did not answer in time before the apply, so it is not known which files git can bring back. Check git status before you use git restore.';
+	}
+	if (summary.gitUnavailable === true) {
+		return 'git cannot bring the files back (git is not installed, this is not a repository, or nothing is committed yet).';
+	}
+	const undo =
+		'Look at them with git diff and git status. To undo, use git restore for the changed and deleted files, and delete the files that were added.';
+	const { length } = summary.unsaved;
+	if (length === 0) {
+		return undo;
+	}
+	const one = length === 1;
+	// Every name: there is no other place to read them after the apply.
+	return `${undo}\nwarning: git cannot bring back what ${length} ${one ? 'file' : 'files'} held before (not committed, or ignored; paths from dir.input): ${namedFiles(summary.unsaved, true)}. git restore on ${one ? 'it' : 'them'} also discards the changes that were not committed. Leave untracked and ignored files out of git restore: it fails on them. Before you delete an added file, check that it is not where ${one ? 'that file' : 'one of them'} was moved to: it may be the only copy.`;
+}
+
+/**
  * The summary as the text the confirmation shows.
  * @param summary - What the sync would change
  * @param review - Which way the sync goes (default: an import, which changes the site)
@@ -220,20 +260,17 @@ export function summaryText(
 			`... and ${total - listed.length} more (${kindsText(tally(summary.changes.slice(listed.length)))}; ${options.out === undefined ? 'all of them: --out <file>' : `all of them are in ${showControls(options.out)}`})`,
 		);
 	}
-	if (summary.gitUnavailable === true) {
+	if (summary.gitDidNotAnswer === true) {
 		lines.push(
-			'warning: git cannot bring these changes back (this is not a repository, or nothing is committed yet)',
+			'warning: git failed or did not answer in time, so it is not known whether these changes can be brought back (check them with git status before you apply them)',
+		);
+	} else if (summary.gitUnavailable === true) {
+		lines.push(
+			'warning: git cannot bring these changes back (this is not a repository, nothing is committed yet, or git is not installed)',
 		);
 	} else if (summary.unsaved.length > 0) {
-		const named = (all ? summary.unsaved : summary.unsaved.slice(0, MAX_NAMED)).map(
-			(file) => showControls(file),
-		);
-		const more =
-			!all && summary.unsaved.length > MAX_NAMED
-				? `, and ${summary.unsaved.length - MAX_NAMED} more`
-				: '';
 		lines.push(
-			`warning: ${summary.unsaved.length} ${summary.unsaved.length === 1 ? 'file has changes' : 'files have changes'} that git cannot bring back (not committed, or ignored): ${named.join(', ')}${more}`,
+			`warning: ${summary.unsaved.length} ${summary.unsaved.length === 1 ? 'file has changes' : 'files have changes'} that git cannot bring back (not committed, or ignored): ${namedFiles(summary.unsaved, all)}`,
 		);
 	}
 	return `${lines.join('\n')}\n`;
@@ -358,7 +395,7 @@ export async function syncCommand(
 						? total > 0
 							? `Wrote ${total} ${total === 1 ? 'change' : 'changes'} outside.\n`
 							: `Wrote ${report.count} ${report.count === 1 ? 'page' : 'pages'} outside.\n`
-						: `Applied ${total} ${total === 1 ? 'change' : 'changes'}. Look at them with git diff, and git reset what you do not want.\n`,
+						: `Applied ${total} ${total === 1 ? 'change' : 'changes'}. ${afterApply(report.summary)}\n`,
 				);
 				return 0;
 			}
