@@ -96,6 +96,19 @@ v3の設定はJSONCだけで書く（関数は書けない）。ファイルは`
   - `©`などを実体参照にするtransform: `html.entities`。
   - 全ページから要素を削除していた`manipulateDOM`: `html.rules`の`remove`。
 - 別のコンパイラ設定が同じファイルを別のtransformで処理していたとき（サブサイトだけ`manipulateDOM`とincludeを外していた、など）は、`html.overrides`の`pages`にURLのglobを書いて、`includes`/`rules`を`[]`にする。
+  - `includes`を`[]`にしたページ（`includeComment`のない`includes`にしたページも同じ）では、`<!-- @include(…) -->`は展開されず、コメントのまま出力に残る。`kamado build`は、パスごとに1件、最初のページと残りのページ数を警告する。
+  - そのページでも別のディレクトリから展開するときは、`html.overrides`の中に、別の`root`の`includeComment`を書く。下の例では、`/sub/`以下のページの`@include(/header.html)`が`sub-inc/header.html`になる。`/`で始まるパスは`root`が基準で、相対パスの`root`は設定ファイルのあるディレクトリが基準である。
+  - `html.overrides`の`includes`は`html.includes`全体を置き換える。そのページで使い続ける取り込み（`burgerEditorImport`など）も、同じ配列に書く。
+
+  ```jsonc
+  "html": {
+  	"includes": [{ "preset": "includeComment", "root": "inc" }],
+  	"overrides": [
+  		{ "pages": ["/sub/**"], "includes": [{ "preset": "includeComment", "root": "sub-inc" }] }
+  	]
+  }
+  ```
+
 - ビルド出力を`include`していたPug（出力の`header.html`を別のPugが読み込む）は、v3では出力の順序に依存させず、元のコンポーネントを直接呼び出す。
 
 次に、`pageList`を`pages.overrides`に書き出すprebuildの例を示す。v2の`pageList(pageAssetFiles, config)`の本体を`scripts/page-list.mjs`に移し（引数と戻り値の形式はv2のまま。`kamado-v2`には依存させない）、`"prebuild"`が呼び出す`scripts/prebuild.mjs`でその結果をJSONにする。`pageList`に渡す一覧は、入力ディレクトリのページファイルから作り、`url`はv2の`pageAssetFiles`と同じ形式にする。`pageList`が`fileSlug`などほかのフィールドや`config`の値を参照するなら、同じように足して渡す。v2の`date`は読み込んだ時刻（`new Date()`）なので、`lastmod`にはコピーしない。
@@ -276,7 +289,7 @@ yarn build
 `include`したPug以外のファイルは、`html()`で出力する。
 
 - データのディレクトリの直下にある`.html`・`.htm`・`.txt`は、`props.data`の値を参照する。サブディレクトリのファイルとほかの拡張子のファイルは`props.data`のキーにならないので（`docs/v3/RFC.md` §3.2）、次の項目以降のとおりに扱う。
-- `--include-comment=<root>`（プロジェクトからの相対パス。プロジェクト自体は`.`）を付けると、`<root>`の下のファイルは`<!-- @include(/<rootからのパス>) -->`になり、`root`が同じ`includeComment`（`html.includes`）がビルドのたびに読み込む。設定の`root`は設定ファイルのあるディレクトリが基準なので、設定ファイルがプロジェクトの直下にないときは、同じディレクトリをプロジェクトからのパスで書く。`props.data`を参照するファイルは、`<root>`の下にあっても`@include`にならない。
+- `--include-comment=<root>`（プロジェクトからの相対パス。プロジェクト自体は`.`）を付けると、`<root>`の下のファイルは`<!-- @include(/<rootからのパス>) -->`になり、`root`が同じ`includeComment`（`html.includes`）がビルドのたびに読み込む。設定の`root`は設定ファイルのあるディレクトリが基準なので、設定ファイルがプロジェクトの直下にないときは、同じディレクトリをプロジェクトからのパスで書く。`props.data`を参照するファイルは、`<root>`の下にあっても`@include`にならない。`html.overrides`で`includes`を置き換えたページでは、この`@include`は展開されないか、そのエントリの`root`から読み込まれる（§2.1）。
 - `--include-comment`は1つだけ指定できる。`includeComment`を2つ設定しても、ビルドは最初の`root`だけを使う。ファイルが複数のディレクトリにあるときは、共通の親を`root`にする（`__assets/_libs`と`htdocs`なら`.`）。`root`の下のファイルは`@include`で読み込めるので、`root`は必要な範囲で最も下の共通の親にする。`/`で始まる`@include`をすでに書いているサイトでは、そのパスも新しい`root`に合わせて直す。
 - `--copy=<path>`（プロジェクトからの相対パス。ファイルかディレクトリで、存在しないパスはエラーになる。複数指定できる）に当たるファイルは（`props.data`を参照するファイルは除く）、変換した時点の内容を文字列として書き込み、あとでファイルを直しても出力に反映されないことを`warning:`で通知する。`<root>`の下にあっても`--copy`が優先される。出力の最後の行は、写したファイルの数（`copies of files that are not Pug: <数>`）である。
 - 次の`include`が1つでもあると、変換は何も書き出さずに失敗し、`refused:`の行で該当するファイルを示す。
