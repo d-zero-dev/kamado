@@ -1218,6 +1218,7 @@ impl Serve {
 			deps,
 			warnings: Vec::new(),
 			replaced_chars: Vec::new(),
+			include_notes: None,
 			data,
 		};
 		st.cache.insert(
@@ -1346,6 +1347,7 @@ impl Serve {
 							deps: built.deps,
 							warnings: Vec::new(),
 							replaced_chars: Vec::new(),
+							include_notes: None,
 							data: kd_build::DataDeps::None,
 						},
 					},
@@ -1431,6 +1433,7 @@ impl Serve {
 						deps,
 						warnings: Vec::new(),
 						replaced_chars: Vec::new(),
+						include_notes: None,
 						data: kd_build::DataDeps::None,
 					},
 				},

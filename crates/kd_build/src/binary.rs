@@ -18,6 +18,8 @@
 //! entries:  count, then per entry: output(string id), input(string id),
 //!           env(string id), output size, dep count, dep file ids,
 //!           warning count, warning string ids, replaced-chars length, UTF-8 bytes,
+//!           include-failure count, string ids,
+//!           unexpanded-include count, string ids,
 //!           data kind (0 = none, 1 = every key: hash string id,
 //!           2 = keys: count, then per key: key string id, hash string id)
 //! sha-256 of everything before it (32 bytes)
@@ -31,7 +33,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::{DataDeps, Dep, Entry, MANIFEST_VERSION, MISSING_FILE_HASH, Manifest};
+use crate::{DataDeps, Dep, Entry, IncludeNotes, MANIFEST_VERSION, MISSING_FILE_HASH, Manifest};
 
 const MAGIC: &[u8; 3] = b"KDM";
 
@@ -97,7 +99,17 @@ pub fn encode(manifest: &Manifest) -> Option<Vec<u8>> {
 	let mut file_ids: HashMap<(u64, &Dep), u64> = HashMap::new();
 	let mut files: Vec<(u64, &Dep)> = Vec::new();
 	// output, input, env, size, deps, warning string ids, replaced chars (owned: not in the table)
-	type Pending = (u64, u64, u64, u64, Vec<u64>, Vec<u64>, String, Vec<u64>);
+	type Pending = (
+		u64,
+		u64,
+		u64,
+		u64,
+		Vec<u64>,
+		Vec<u64>,
+		String,
+		[Vec<u64>; 2],
+		Vec<u64>,
+	);
 	let mut entries: Vec<Pending> = Vec::with_capacity(manifest.entries.len());
 	for (output, e) in &manifest.entries {
 		let mut deps = Vec::with_capacity(e.deps.len());
@@ -131,6 +143,12 @@ pub fn encode(manifest: &Manifest) -> Option<Vec<u8>> {
 			deps,
 			warnings,
 			e.replaced_chars.iter().collect(),
+			e.include_notes
+				.as_deref()
+				.map_or_else(Default::default, |n| {
+					[&n.failures, &n.unexpanded]
+						.map(|list| list.iter().map(|s| strings.id(s)).collect())
+				}),
 			data,
 		));
 	}
@@ -157,7 +175,7 @@ pub fn encode(manifest: &Manifest) -> Option<Vec<u8>> {
 		}
 	}
 	put(&mut out, entries.len() as u64);
-	for (output, input, env, size, deps, warnings, replaced, data) in &entries {
+	for (output, input, env, size, deps, warnings, replaced, includes, data) in &entries {
 		put(&mut out, *output);
 		put(&mut out, *input);
 		put(&mut out, *env);
@@ -172,6 +190,12 @@ pub fn encode(manifest: &Manifest) -> Option<Vec<u8>> {
 		}
 		put(&mut out, replaced.len() as u64);
 		out.extend_from_slice(replaced.as_bytes());
+		for list in includes {
+			put(&mut out, list.len() as u64);
+			for id in list {
+				put(&mut out, *id);
+			}
+		}
 		for id in data {
 			put(&mut out, *id);
 		}
@@ -345,6 +369,15 @@ pub fn decode(bytes: &[u8]) -> Option<Manifest> {
 			.ok()?
 			.chars()
 			.collect();
+		let mut includes: [Vec<String>; 2] = Default::default();
+		for list in &mut includes {
+			let count = r.count()?;
+			list.reserve(count);
+			for _ in 0..count {
+				list.push(string(r.varint()?)?.to_owned());
+			}
+		}
+		let [failures, unexpanded] = includes;
 		let data = match r.varint()? {
 			0 => DataDeps::None,
 			1 => DataDeps::All(string(r.varint()?)?.to_owned()),
@@ -369,6 +402,7 @@ pub fn decode(bytes: &[u8]) -> Option<Manifest> {
 				deps,
 				warnings,
 				replaced_chars,
+				include_notes: IncludeNotes::boxed(failures, unexpanded),
 				data,
 			},
 		);
@@ -407,6 +441,7 @@ mod tests {
 					deps,
 					warnings: Vec::new(),
 					replaced_chars: Vec::new(),
+					include_notes: None,
 					data: DataDeps::Keys(vec![("posts".to_owned(), "c".repeat(64))]),
 				},
 			);
@@ -526,6 +561,27 @@ mod tests {
 			None,
 			"more keys than there are bytes"
 		);
+	}
+
+	#[test]
+	fn what_the_includes_of_a_page_left_to_report_round_trips() {
+		let mut m = sample(3);
+		let forms = [
+			IncludeNotes::boxed(
+				vec!["cannot include `/a.html`".to_owned()],
+				vec!["c.html".to_owned()],
+			),
+			IncludeNotes::boxed(Vec::new(), vec!["/a.html".to_owned(), "b.html".to_owned()]),
+			None,
+		];
+		for (entry, form) in m.entries.values_mut().zip(forms.iter()) {
+			entry.include_notes.clone_from(form);
+		}
+		let decoded = decode(&encode(&m).unwrap()).unwrap();
+		assert_eq!(decoded, m);
+		let json = decoded.to_json();
+		assert!(json.contains(r#""includeFailures":["cannot include `/a.html`"]"#));
+		assert!(json.contains(r#""unexpandedIncludes":["/a.html","b.html"]"#));
 	}
 
 	#[test]

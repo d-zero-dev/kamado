@@ -152,6 +152,63 @@ test('an @include that a TSX page writes with html() is read from its file at ea
 	assert.equal(read(config, 'index.html'), '<div><p>second</p></div>');
 });
 
+test('html.overrides can expand the @include of a TSX page from another root, or leave it with a warning', async () => {
+	const site = mkdtempSync(path.join(tmpdir(), 'kd-pipeline-override-include-'));
+	for (const dir of ['src/sub', 'src/none', 'inc', 'sub-inc', 'node_modules']) {
+		mkdirSync(path.join(site, dir), { recursive: true });
+	}
+	symlinkSync(path.dirname(dist), path.join(site, 'node_modules', 'kamado'));
+	const config = path.join(site, 'kamado.config.jsonc');
+	writeFileSync(
+		config,
+		JSON.stringify({
+			dir: { input: 'src', output: 'out' },
+			build: { cacheDir: '.cache' },
+			html: {
+				doctype: false,
+				format: false,
+				minify: false,
+				includes: [{ preset: 'includeComment', root: 'inc' }],
+				overrides: [
+					{
+						pages: ['/sub/**'],
+						includes: [{ preset: 'includeComment', root: 'sub-inc' }],
+					},
+					{ pages: ['/none/**'], includes: [] },
+				],
+			},
+		}),
+	);
+	writeFileSync(path.join(site, 'inc', 'a.html'), '<p>main</p>');
+	writeFileSync(path.join(site, 'sub-inc', 'a.html'), '<p>sub</p>');
+	for (const page of ['index', 'sub/index', 'none/index']) {
+		writeFileSync(
+			path.join(site, 'src', `${page}.tsx`),
+			"import { html } from 'kamado/jsx';\n" +
+				"export default () => <div>{html('<!-- @include(/a.html) -->')}</div>;\n",
+		);
+	}
+	const warned = (report) => report.warnings.filter((w) => w.includes('@include'));
+	const expected = [
+		`${path.join(site, 'src', 'none', 'index.tsx')}: <!-- @include(/a.html) --> was not expanded: html.includes has no includeComment for this page`,
+	];
+
+	const first = await build(config, { incremental: true });
+	assert.equal(read(config, 'index.html'), '<div><p>main</p></div>');
+	assert.equal(read(config, 'sub/index.html'), '<div><p>sub</p></div>');
+	assert.equal(read(config, 'none/index.html'), '<div><!-- @include(/a.html) --></div>');
+	assert.deepEqual(warned(first), expected);
+
+	writeFileSync(path.join(site, 'sub-inc', 'a.html'), '<p>sub two</p>');
+	const second = await build(config, { incremental: true });
+	assert.deepEqual(
+		second.pages.filter((p) => p.status === 'built').map((p) => p.url),
+		['/sub/'],
+	);
+	assert.equal(read(config, 'sub/index.html'), '<div><p>sub two</p></div>');
+	assert.deepEqual(warned(second), expected);
+});
+
 test('a second incremental build finds everything unchanged and a changed page alone is built', async () => {
 	const config = makeSite();
 	await build(config, { incremental: true });
