@@ -359,3 +359,19 @@ fn a_long_run_of_rules_with_the_same_declarations_is_merged_in_linear_time() {
 	assert_eq!(out.matches("color:red").count(), 1);
 	assert_eq!(out.matches(',').count(), count - 1);
 }
+
+/// The property ends at the first colon that no parenthesis or bracket holds,
+/// wherever the declaration starts among the tokens, and an item without a
+/// colon is not a declaration.
+#[test]
+fn the_colon_of_a_declaration_is_the_first_one_outside_brackets() {
+	let decls = parse_declaration_list("x(:):y;[:]:z;nocolon;c:d:e;f:");
+	let pairs: Vec<(&str, &str)> = decls
+		.iter()
+		.map(|d| (d.property.as_str(), d.value.as_str()))
+		.collect();
+	assert_eq!(
+		pairs,
+		[("x(:)", "y"), ("[:]", "z"), ("c", "d:e"), ("f", "")]
+	);
+}

@@ -21,7 +21,7 @@ runs:
     - id: toolchain
       shell: bash
       env:
-        RUST_VERSION: '1.98.1'
+        RUST_VERSION: '1.100.1'
         COMPONENTS: ${{ inputs.components }}
       run: |
         args=()
