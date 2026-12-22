@@ -33,7 +33,7 @@ pub mod style_import;
 mod ui;
 
 pub use data::{Executed, SCRIPT_EXTENSIONS, ScriptFile};
-pub use page_map::pages;
+pub use page_map::{PageList, page_list, pages};
 pub use session::{
 	DataModule, DataPlan, Prepared, RenderJob, ScriptOutput, build, data_plan, prepare,
 	write_report,

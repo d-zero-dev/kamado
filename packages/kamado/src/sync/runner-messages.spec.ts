@@ -73,8 +73,11 @@ describe('the channel to the child', () => {
 		);
 		expect(await run.done).toMatchObject({ kind: 'result' });
 		expect(await run.write(null, null)).toMatchObject({
-			kind: 'failed',
-			message: expect.stringContaining('the changes could not be sent to the script'),
+			// Whether the parent saw the channel close before it sent the write is up to the system: the write is not sent (gone), the send fails, or the process that closed the channel is stopped after the write was sent
+			kind: expect.stringMatching(/^(failed|gone)$/),
+			message: expect.stringMatching(
+				/the changes could not be sent to the script|the channel to kamado was closed|the script ended before it was asked to write/,
+			),
 		});
 	});
 });

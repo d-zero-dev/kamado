@@ -12,6 +12,11 @@
 //!
 //! Object key order is preserved so that serialization is deterministic and
 //! can feed a content hash.
+//!
+//! The crate also holds what the writers of values share, because every one of them (the front
+//! matter, the JSON files and `export const meta` that `kamado ui` and `kamado sync` write) depends
+//! on it: [`is_unseen`], the list of the characters that are not seen, and [`Escape`] with
+//! [`Value::to_json_escaped`], which write them as escapes.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -115,20 +120,60 @@ impl Value {
 		out
 	}
 
-	fn write_json(&self, out: &mut String) {
+	/// Serializes like [`Value::to_json`], but writes every character [`is_unseen`] says is not
+	/// seen (in strings and in keys) as an escape of the `escape` dialect, so that the text shows
+	/// what it holds and reads back as the same value.
+	///
+	/// Why not in `to_json`: that output feeds content hashes and the files a build writes, and
+	/// a changed byte there changes the fingerprints; this one is for the text a person reads
+	/// in a diff.
+	///
+	/// # Example
+	///
+	/// ```
+	/// use kd_jsonc::{Escape, Value};
+	/// let v = Value::String("a\u{202e}b".to_owned());
+	/// assert_eq!(v.to_json_escaped(Escape::Json), r#""a\u202eb""#);
+	/// ```
+	#[must_use]
+	pub fn to_json_escaped(&self, escape: Escape) -> String {
+		let mut out = String::new();
+		self.write_json_with(&mut out, Some(escape));
+		out
+	}
+
+	/// Appends the compact JSON of this value to `out`, as [`Value::to_json`] would return it,
+	/// without a string of its own: a caller that writes a large document one piece at a time
+	/// (a list of a hundred thousand entries, each with a `meta` of values) appends each piece
+	/// to the one buffer and never builds a tree of the whole.
+	///
+	/// # Example
+	///
+	/// ```
+	/// let v = kd_jsonc::parse(r#"{ "a": [1, 2.5] }"#).unwrap();
+	/// let mut out = String::from(r#"{"meta":"#);
+	/// v.write_json(&mut out);
+	/// out.push('}');
+	/// assert_eq!(out, r#"{"meta":{"a":[1,2.5]}}"#);
+	/// ```
+	pub fn write_json(&self, out: &mut String) {
+		self.write_json_with(out, None);
+	}
+
+	fn write_json_with(&self, out: &mut String, escape: Option<Escape>) {
 		match self {
 			Value::Null => out.push_str("null"),
 			Value::Bool(true) => out.push_str("true"),
 			Value::Bool(false) => out.push_str("false"),
 			Value::Number(n) => write_number(*n, out),
-			Value::String(s) => write_string(s, out),
+			Value::String(s) => write_string(s, out, escape),
 			Value::Array(items) => {
 				out.push('[');
 				for (i, item) in items.iter().enumerate() {
 					if i > 0 {
 						out.push(',');
 					}
-					item.write_json(out);
+					item.write_json_with(out, escape);
 				}
 				out.push(']');
 			}
@@ -138,9 +183,9 @@ impl Value {
 					if i > 0 {
 						out.push(',');
 					}
-					write_string(k, out);
+					write_string(k, out, escape);
 					out.push(':');
-					v.write_json(out);
+					v.write_json_with(out, escape);
 				}
 				out.push('}');
 			}
@@ -165,7 +210,90 @@ fn write_number(n: f64, out: &mut String) {
 	}
 }
 
-fn write_string(s: &str, out: &mut String) {
+/// How a character that is not seen is spelled in a double-quoted string. The two differ for a
+/// character beyond U+FFFF: JSON (and JavaScript) write it as a pair of `\u` surrogates, and
+/// YAML, whose `\u` is a code point and not a UTF-16 unit, writes `\U` and eight digits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Escape {
+	/// `\uXXXX`, and a surrogate pair beyond U+FFFF (JSON, JavaScript).
+	Json,
+	/// `\uXXXX`, and `\UXXXXXXXX` beyond U+FFFF (YAML 1.2).
+	Yaml,
+}
+
+/// Whether `c` is a character that is not seen as itself, or that changes how the text around it
+/// is shown: a control character (C0, DEL, C1), the separators of lines and paragraphs, the
+/// bidirectional controls, and the Unicode Default_Ignorable_Code_Point characters that letters,
+/// combining marks and emoji do not need (the soft hyphen, the zero width marks, U+2060 to
+/// U+206F, the Hangul and Khmer fillers, the annotation marks, the musical formatting ones).
+/// The ones that they do need are not in the list: U+200C, U+200D, U+034F, the variation
+/// selectors and the tag characters.
+///
+/// A name that has one is refused (RFC section 14.2), and a value that has one is written as an
+/// escape, so that it shows in review (right-to-left override, U+202E, shows `gnp.html` as
+/// `html.png`; CVE-2021-42574). This one list decides both: a character added to it is refused in
+/// names and escaped in values from then on.
+///
+/// The list is of what Unicode 16 gives. When a later version adds characters, read
+/// Default_Ignorable_Code_Point in `DerivedCoreProperties.txt`
+/// (<https://www.unicode.org/Public/UCD/latest/ucd/DerivedCoreProperties.txt>) and add the new ones
+/// that no letter, combining mark or emoji needs. Until they are added, they are names and are
+/// written as they are.
+///
+/// # Example
+///
+/// ```
+/// assert!(kd_jsonc::is_unseen('\u{202e}'));
+/// assert!(!kd_jsonc::is_unseen('a'));
+/// ```
+#[must_use]
+pub fn is_unseen(c: char) -> bool {
+	c.is_control()
+		|| matches!(
+			c,
+			'\u{ad}'
+				| '\u{61c}'
+				| '\u{115f}' | '\u{1160}'
+				| '\u{17b4}' | '\u{17b5}'
+				| '\u{180e}' | '\u{200b}'
+				| '\u{200e}' | '\u{200f}'
+				| '\u{2028}' | '\u{2029}'
+				| '\u{202a}'..='\u{202e}'
+				| '\u{2060}'..='\u{206f}'
+				| '\u{3164}' | '\u{feff}'
+				| '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+				| '\u{1bca0}'..='\u{1bca3}'
+				| '\u{1d173}'..='\u{1d17a}'
+		)
+}
+
+/// Writes `c` as the escape `escape` spells it: `\uXXXX` in lower case, and beyond U+FFFF a
+/// surrogate pair (`Json`) or `\UXXXXXXXX` (`Yaml`).
+///
+/// # Example
+///
+/// ```
+/// let mut out = String::new();
+/// kd_jsonc::push_escape('\u{1d173}', kd_jsonc::Escape::Json, &mut out);
+/// assert_eq!(out, "\\ud834\\udd73");
+/// ```
+pub fn push_escape(c: char, escape: Escape, out: &mut String) {
+	use std::fmt::Write;
+	let n = c as u32;
+	let _ = if n <= 0xffff {
+		write!(out, "\\u{n:04x}")
+	} else if escape == Escape::Yaml {
+		write!(out, "\\U{n:08x}")
+	} else {
+		let mut units = [0u16; 2];
+		for u in c.encode_utf16(&mut units) {
+			let _ = write!(out, "\\u{u:04x}");
+		}
+		Ok(())
+	};
+}
+
+fn write_string(s: &str, out: &mut String, escape: Option<Escape>) {
 	out.push('"');
 	for c in s.chars() {
 		match c {
@@ -179,10 +307,28 @@ fn write_string(s: &str, out: &mut String) {
 			c if (c as u32) < 0x20 => {
 				out.push_str(&format!("\\u{:04x}", c as u32));
 			}
-			c => out.push(c),
+			c => match escape {
+				Some(e) if is_unseen(c) => push_escape(c, e, out),
+				_ => out.push(c),
+			},
 		}
 	}
 	out.push('"');
+}
+
+/// Appends `s` to `out` as a JSON string: in double quotes, with `"` and `\` escaped and the
+/// control characters written as `\n`, `\t`, ... or `\u00xx`; every other character, non-ASCII
+/// included, as it is. It is how [`Value::write_json`] writes a string and a key.
+///
+/// # Example
+///
+/// ```
+/// let mut out = String::new();
+/// kd_jsonc::write_json_string("a \"b\"\n", &mut out);
+/// assert_eq!(out, r#""a \"b\"\n""#);
+/// ```
+pub fn write_json_string(s: &str, out: &mut String) {
+	write_string(s, out, None);
 }
 
 /// A parse error with a 1-based line and column.
@@ -652,6 +798,76 @@ mod tests {
 	fn roundtrips_through_to_json() {
 		let src = r#"{"a":[1,2.5,-3,1e21,"x\"y\n",null,true,false],"o":{"k":"\u0001"}}"#;
 		assert_eq!(parse(src).unwrap().to_json(), src);
+	}
+
+	#[test]
+	fn the_unseen_characters_are_the_ones_a_name_cannot_have_but_the_backslash() {
+		for c in [
+			'\u{0}',
+			'\u{7}',
+			'\u{7f}',
+			'\u{85}',
+			'\u{ad}',
+			'\u{61c}',
+			'\u{200b}',
+			'\u{200e}',
+			'\u{2028}',
+			'\u{2029}',
+			'\u{202e}',
+			'\u{2066}',
+			'\u{2069}',
+			'\u{feff}',
+			'\u{1d173}',
+		] {
+			assert!(is_unseen(c), "{c:?}");
+		}
+		for c in [
+			'a', ' ', '\\', '"', '日', '\u{3000}', '\u{200c}', '\u{200d}', '\u{fe0f}', '😀',
+		] {
+			assert!(!is_unseen(c), "{c:?}");
+		}
+	}
+
+	#[test]
+	fn an_unseen_character_is_written_as_an_escape_and_reads_back() {
+		let v = s("a\u{202e}b\u{200b}c\u{85}d\u{7f}e\u{1d173}f😀日本");
+		let json = v.to_json_escaped(Escape::Json);
+		assert_eq!(
+			json,
+			r#""a\u202eb\u200bc\u0085d\u007fe\ud834\udd73f😀日本""#
+		);
+		assert_eq!(parse(&json).unwrap(), v);
+		let yaml = v.to_json_escaped(Escape::Yaml);
+		assert_eq!(yaml, r#""a\u202eb\u200bc\u0085d\u007fe\U0001d173f😀日本""#);
+	}
+
+	#[test]
+	fn a_character_with_a_short_escape_keeps_it_whatever_the_dialect() {
+		// the tab is a control character, and it is written `\t` as `to_json` writes it: the
+		// escape of the unseen is for the characters that have no name of their own
+		assert!(is_unseen('\t'));
+		let v = s("a\tb\n\u{8}\u{c}\r\u{1}");
+		let written = r#""a\tb\n\b\f\r\u0001""#;
+		assert_eq!(v.to_json(), written);
+		assert_eq!(v.to_json_escaped(Escape::Json), written);
+		assert_eq!(v.to_json_escaped(Escape::Yaml), written);
+	}
+
+	#[test]
+	fn what_is_seen_is_written_as_to_json_writes_it() {
+		let v = parse(r#"{"a":["x\"y\n","日本\u200d",{"k":"\\"}],"n":1.5}"#).unwrap();
+		assert_eq!(v.to_json_escaped(Escape::Json), v.to_json());
+		assert_eq!(v.to_json_escaped(Escape::Yaml), v.to_json());
+	}
+
+	#[test]
+	fn the_keys_and_the_members_of_arrays_are_escaped_too() {
+		let v = Value::Object(vec![(
+			"k\u{202e}".to_owned(),
+			Value::Array(vec![s("\u{2066}")]),
+		)]);
+		assert_eq!(v.to_json_escaped(Escape::Json), r#"{"k\u202e":["\u2066"]}"#);
+		assert_eq!(parse(&v.to_json_escaped(Escape::Json)).unwrap(), v);
 	}
 
 	#[test]
