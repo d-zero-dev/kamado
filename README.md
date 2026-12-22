@@ -17,8 +17,8 @@ This is **v3**: the core is written in Rust (standard library only), with a thin
 
 - 📖 [Kamado Package README (日本語)](./packages/kamado/README.md)
 - 📐 [v3 RFC (仕様)](./docs/v3/RFC.md)
-- 🚚 [v2 → v3 移行手順](./docs/v3/MIGRATION.md)
-- 🛠️ [v3 の開発手順](./docs/v3/development.md)
+- 🚚 [v2からv3への移行手順](./docs/v3/MIGRATION.md)
+- 🛠️ [v3の開発手順](./docs/v3/development.md)
 
 ## Repository Structure
 

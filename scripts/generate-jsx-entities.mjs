@@ -6,7 +6,7 @@
  * every candidate name, so the table is exactly what v2 decoded.
  *
  * The esbuild asked is `esbuild-v2`, the version the published v2 jsx-compiler
- * pins (an alias: `docs/v3/development.md`, "v2 の oracle"; the root `esbuild`
+ * pins (an alias: `docs/v3/development.md`, "v2のoracle"; the root `esbuild`
  * is the runtime's).
  *
  * Run it when `esbuild-v2` is changed: `node scripts/generate-jsx-entities.mjs`.

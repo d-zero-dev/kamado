@@ -13,7 +13,7 @@
  *   property only loses white space.
  *
  * colordx is the one cssnano's colormin resolves (not pinned, like the rest of
- * what cssnano pulls in: `docs/v3/development.md`, "v2 の oracle"). mdn-data is
+ * what cssnano pulls in: `docs/v3/development.md`, "v2のoracle"). mdn-data is
  * pinned in the root `devDependencies`: cssnano rewrites the value of every
  * property and reads no list of them, so the list is ours to declare. A name
  * that a later mdn-data drops goes into `extras`, so that it stays known (an
