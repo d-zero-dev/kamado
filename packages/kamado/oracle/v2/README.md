@@ -1,8 +1,8 @@
-# v2 の oracle（凍結コピー）
+# v2のoracle（更新しないコピー）
 
-`nav()`、`breadcrumbs`、`titleList()`の v3 実装を、v2 の実装と差分テストするための**正解役**。`src/page-data/*.spec.ts`が`src/page-data/v2.test-util.ts`を通して読む。
+`nav()`、`breadcrumbs`、`titleList()`のv3の実装を、v2の実装と比較する差分テストで使う。oracleは、テストで正しい結果の基準にする実装のことで、ここにはv2の実装のコピーを置いている。`src/page-data/*.spec.ts`が`src/page-data/v2.test-util.ts`を介して読み込む。
 
-- 元: kamado 2.0.0-alpha.17（`v2`ブランチの`packages/@kamado-io/page-compiler/src/features/{nav,breadcrumbs,title-list}.ts`）を**そのまま**コピーした。
-- v2 は保守のみで、この 3 つの挙動は変わらない前提なので、更新しない。v3 の挙動を変えるときは、RFC で意図した差として書き、spec 側で差を明示する。
-- 型だけの`import type ... from 'kamado/files'`は、テスト実行時に消えるので解決しなくてよい。`@d-zero/shared`は root の devDependency（`path-list-to-tree`）。
-- `src/`の外に置くのは、ビルド（`tsc`の`rootDir`）の対象にしないため。
+- コピー元: kamado 2.0.0-alpha.17（`v2`ブランチの`packages/@kamado-io/page-compiler/src/features/{nav,breadcrumbs,title-list}.ts`）。変更を加えずにコピーした。
+- v2は保守だけを続けていて、この3つの挙動は変わらない前提なので、このコピーは更新しない。v3の挙動を変えるときは、意図した差としてRFCに書き、specで差を明示する。
+- 型だけの`import type ... from 'kamado/files'`は、テストの実行時に取り除かれるので、解決できなくてよい。`@d-zero/shared`（`path-list-to-tree`）はrootのdevDependencyにある。
+- `src/`の外に置いているのは、ビルド（`tsc`の`rootDir`）の対象にしないためである。
