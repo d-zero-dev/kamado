@@ -346,7 +346,7 @@ yarn vitest run packages/@kamado-io/oxlint    # ルールのspecと、実際のo
 
 ランダム入力の差分テスト（`scripts/fuzz-*.mjs`）のコーパスは、シードで決まるのでコミットしない。前述のテーブルを作り直したときと、`kd_html`/`kd_css`/`kd_js`の挙動を変えたときに、その分野のテストを実行する。各スクリプトの先頭に、対応する`--ignored`のテストと環境変数が書いてある。`fuzz-html-pipeline.mjs`と`fuzz-html-chain.mjs`は、コード（`<script>` `<style>`、`style`属性、イベントハンドラ）を含むページをコーパスから除く（v3はコードを整形しない。RFC §2）。コードの部分は、圧縮の差分テスト（`fuzz-html-minify.mjs`、`check-kd-js-*.mjs`）で検証する。
 
-PugからTSXへの変換器（`scripts/pug-to-tsx.mjs`）には、回帰テスト（`scripts/pug-to-tsx.spec.ts`）がある。小さなPugのプロジェクトを変換し、出力を検証して、`@d-zero/tsconfig`（strictest）の型検査に通すテストである。変換器は、変換するプロジェクトの`pug-lexer`/`pug-parser`/`acorn`を読み込む。このリポジトリでは、テストのためにそれらをdevDependenciesに入れている。変換器そのものは、パッケージに含まれない（`docs/v3/MIGRATION.md` §3.4）。
+PugからTSXへの変換器（`scripts/pug-to-tsx.mjs`）には、回帰テスト（`scripts/pug-to-tsx.spec.ts`）がある。小さなPugのプロジェクトを変換し、出力を検証して、`@d-zero/tsconfig`（strictest）の型検査に通すテストである。`case`とレイアウトのmixinなどは、変換結果をesbuildとkamadoのランタイムで描画し、Pug 3.0.3が同じテンプレートで出力した文字列（手で書いた期待値）と比較する。`hiddenComponent`などの部品は`scripts/pug-to-tsx-types.spec.ts`で検証する。変換器は、変換するプロジェクトの`pug-lexer`/`pug-parser`/`acorn`を読み込む。このリポジトリでは、テストのためにそれらをdevDependenciesに入れている。変換器そのものは、パッケージに含まれない（`docs/v3/MIGRATION.md` §3.4）。
 
 書き出したTSXを解析して、どこからも参照されない宣言を検出する処理には、このリポジトリの`typescript`のパーサーを使う（`scripts/pug-to-tsx-types.mjs`の`readNames`）。そのため`typescript`は、型検査のためだけの依存ではない。プロジェクトのTypeScriptを使わないのは、解析の対象が変換器自身の出力で、プロジェクトにTypeScriptがあるとは限らないためである。
 

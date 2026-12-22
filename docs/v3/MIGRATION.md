@@ -205,12 +205,14 @@ export default ({ meta }: { meta: { title: string } }) => (
 | `p!= html`（エスケープなし）      | `<p dangerouslySetInnerHTML={{ __html: html }} />`                                                                             |
 | `if cond` / `else`                | `{cond ? <A /> : <B />}`、または`{cond && <A />}`                                                                              |
 | `each item in items`              | `{items.map((item) => <li>{item}</li>)}`（`key`は不要）                                                                        |
+| `case value`と`when` / `default`  | `?:`の入れ子。変換スクリプトは`switch`にする                                                                                   |
 | `mixin card(title)`と`+card('x')` | コンポーネント`const Card = ({ title }) => ...`と`<Card title="x" />`                                                          |
 | `include ./header`                | `import { Header } from './_libs/Header'`と`<Header />`                                                                        |
 | `extends layout`と`block content` | レイアウトのコンポーネント。`meta.layout`に`layouts.dir`のファイル名（拡張子なし）を書く。レイアウトは`content` propを受け取る |
 | `:markdown`などのフィルター       | 事前にHTMLにして`.html` / データにする、またはJSで変換して`dangerouslySetInnerHTML`                                            |
 | `- const x = ...`（コード）       | コンポーネントの本体のJS                                                                                                       |
-| コメント`//` / `//-`              | `{/* ... */}`                                                                                                                  |
+| コメント`//-`                     | `{/* ... */}`                                                                                                                  |
+| コメント`//`（HTMLに出る）        | `{html('<!-- ... -->')}`（`html`は`kamado/jsx`）                                                                               |
 | `doctype html`                    | 書かない（`html.doctype`が出力する）                                                                                           |
 | `pretty`オプション                | 書かない（整形は`html.format`）                                                                                                |
 | `script.` / `style.`のブロック    | `<script dangerouslySetInnerHTML={{ __html: code }} />`                                                                        |
@@ -264,10 +266,16 @@ yarn build
 - `include`: コンポーネントの呼び出しになる（includeする側のpropsとスコープの変数を渡す）。
 - `each`: `_eachOf(...).map`になる（配列はindex、オブジェクトはkeyで繰り返すPugと同じ動作）。補助関数`_eachOf`は、`each`のあるファイルの中に出力される。手で書くなら、配列は`.map`、オブジェクトは`Object.entries`でよい。
 - `if`: `&&`/`?:`になる。`else if`は入れ子の`?:`になる。
+- `case`: `switch`を使う即時関数になる。本文のない`when`は、次の`when`に落ちる。`when 'a', 'b'`は、Pugと同じく最後の値だけに一致し、`warning:`を表示する（複数の値に一致させるなら、`when`を分ける）。`if`の中の`- break`は、後に続く内容を各分岐に移して変換する。
 - `pkg.production.*`は`site.*`、`filters.date`は`formatDate`になる。
-- `mixin`: 大文字で始まるコンポーネントになる。要素や`block`、分岐、ほかのmixinの中で定義したmixinも、同じモジュールのexportしないコンポーネントになり、呼び出す側がその場の変数を渡す。どこからも呼び出されないmixinは出力しない。
+- `mixin`: 大文字で始まるコンポーネントになる。要素や`block`、分岐、ほかのmixinの中で定義したmixinも、同じモジュールのコンポーネントになり、呼び出す側がその場の変数を渡す。これらは、別のモジュールが呼び出すときと、`pre`用のコンポーネント（`〜Pre`）もあるときにexportし、どこからも呼び出されないものは出力しない。`extends`するファイルの最上位で定義したmixinも同じである。
+  - `extends`したページは、レイアウト（さらにその先のレイアウトも）のmixinを呼び出せる。ページは、定義したファイルからimportする。`include`したファイルがさらに`include`したmixinと、要素などの中で定義したmixinも同じである。`extends`するファイルを`include`したときも、そのファイルとレイアウトのmixinを呼び出せる。
+  - importする名前が、ファイル自身のコンポーネントやほかのimportと同じになるとき（`index.pug`が`layouts/index.pug`を`extends`する、`a/box.pug`と`b/box.pug`を両方`include`するなど）は、番号を付けた名前（`Index2`、`Box2`）でimportする。
+  - `+mixin`で省略した引数は、`title={undefined}`のように空にして渡す（呼び出しは`{...props}`を展開するので、空にしないと、呼び出し元やページの同じ名前の値が渡る）。`{ lead, sub }`のような分割代入の引数は、そのキーを空にしてから、渡したオブジェクトを展開する。
+  - `mixin`の引数の初期値がpropsの値を読むときは、propsから取り出してから使う。`[a, b]`のような配列の引数は、`_arg0`などの名前の1つのpropで渡す。
+  - `+mixin`に渡すブロックの中で宣言した変数は、Pugと同じく、ブロックの中だけで有効になる。mixinの引数のうち、本文が参照しないものは取り出さない。その初期値が関数を呼ぶなど副作用を持ちうるときは、引数がないときに実行する文として出力する。
   - Pugのmixinは定義した場所の変数を読み書きするので、変換すると結果が変わるmixinではスクリプトが停止する。該当するのは、宣言していない変数に代入するmixin（`- n++`）と、呼び出す場所の`each`に同じ名前の変数があるmixinである。
-  - 名前が衝突するmixin（同じファイルで2度定義した名前、includeしたファイルのmixinの名前、ファイル自身のコンポーネントの名前）でも停止する。
+  - 同じファイルで2度定義したmixinと、要素などの中で定義したmixinの名前が、includeしたファイルのmixinやファイル自身のコンポーネントの名前と同じ場合も停止する。
   - 同じ`each`の中で定義して呼び出すmixinも、そのループの変数を参照していると停止する（結果は変わらないが、スクリプトは判別しない）。
   - 次の2つの場合は停止せずに変換するので、出力を読んで直す。
     - 呼び出す側のmixinの引数やローカル変数が、呼び出されるmixinが定義場所で参照する変数と同じ名前の場合（呼び出す側の値が渡される）
@@ -291,7 +299,7 @@ yarn build
 
 `pre`/`textarea`の中で呼び出した`mixin`と`include`には、改行と字下げを文字列として保持する別のコンポーネント（`Sample`に対する`SamplePre`）を同じファイルに追加して使う。`foo`と`foo-pre`のように名前が衝突するときは停止する。
 
-表現できない構文（唯一の子でない`!{}`など）があると停止するので、手で直す。出力は必ず読む。変換で見つかった注意点は次のとおり。
+表現できない構文があると停止するので（一覧は次の注意点の中にある）、手で直す。出力は必ず読む。変換で見つかった注意点は次のとおり。
 
 - 属性名はReactの表記にする: `charset` → `charSet`、`itemprop` → `itemProp`、`itemtype` → `itemType`、`itemid` → `itemID`。小文字のままだと、`<meta charset>`は先頭に配置されず、`<meta itemprop>`（パンくずの`position`）が`<head>`に移動される。ほかの属性（`datetime` → `dateTime`、`srcset` → `srcSet`など）も、`@types/react`の型に合う表記で出力する。対応表は、react-domの`possibleStandardNames`から`scripts/generate-react-prop-names.mjs`が生成する。出力のHTMLは、どちらの表記でも同じになる。
 - 型検査とlintに通す: 変換結果は、`@d-zero/tsconfig`（strictest）の型検査と、型情報を使うlint（`@d-zero/eslint-config` v5のESLint、または`@d-zero/oxlint-config` v6のoxlint）に通る。プロジェクトの`tsconfig.json`などに次の設定を足す。
@@ -380,11 +388,33 @@ overrides: [
 - 未宣言の変数への代入（`- isHome = false`）には、変換スクリプトが`let`を追加する。
 - `#{tag}`（動的なタグ名）は、大文字の変数に入れたコンポーネントとして書く（文字列の型を`k()`が受け取る）。
 - `extends`/`block`: レイアウトは`slots`のpropsを受け取るコンポーネントになり、ページは`slots={{ content: (...) }}`を渡す。`block vars`の`var opts = ...`は、propsの既定値と、ページから渡す値になる。
-- 変換スクリプトが停止する構文: `block append`/`block prepend`、`&attributes`、引数が仮引数より多い`+mixin`、自分自身を参照する宣言（`var title = title || "x"`）。停止したら手で書く。コード中の`if`/ループは、参照する変数をpropsから取得して変換する。
-- mixinと本文が同じファイルにあるとき（`header.c-header ...`と`mixin ...`が並ぶ）は、mixinは名前付きexport、本文は`export default`のコンポーネント（`〜Body`）になる。mixinに渡すブロック（`+pSub`の下に書いた中身と、mixinの中の`block`/`if block`）は`children`になる。`locals["blocks-v2"]`はデータファイルの値（`props.data`）になる。データファイルの名前（`blog_news.yml`なら`blog_news`）をPugの変数として参照していた箇所は、`data.blog_news`になる。
+- 変換スクリプトは、次の場合にそのファイルを`not converted:`にする（ページのファイルがそうなると、終了コードは1になる。`pre`やexportのための再変換で失敗した場合は、どのファイルでも1になる）。Pugを直して変換し直すか、出力を手で書く。コード中の`if`/ループは、参照する変数をpropsから取得して変換する。
+  - 構文: `while`、`each ... of`、`yield`、`block append`/`block prepend`、`&attributes`（要素と`+mixin`）、`data/<名前>.html`のないフィルタ`:名前`。
+  - コード: 解析できない式と文（`- continue`、`- if (x) break`など）。`- break`は、`when`の直下の文か、その中の`if`の直下の文だけを変換する。自分自身を参照する宣言（`var title = title || "x"`）。
+  - `if`・`case`・タグの中で宣言した名前を、その外で参照する（`include`したファイルや呼び出すmixinが参照する場合を含む）。Pugでは参照できるが、変換結果では参照できない。
+  - `+mixin`: 定義も`include`もされていない名前（レイアウトが、継承するページのmixinを呼び出す場合と、`+#{name}`のように名前を実行時に決める場合を含む）。仮引数より多い引数、またはスプレッド。
+  - `mixin`の引数の初期値が、mixinの外の変数に代入する（`a = n++`）。どこからも参照されない分割代入の引数の初期値が、副作用を持ちうる。
+  - `//`のコメントの本文に`#{...}`がある（Pugは実行する）。
+  - mixinの定義: 同じファイルで2度定義した名前。要素などの中で定義したmixinの名前が、`include`したファイルのmixinや、ファイル自身のコンポーネント（`index.pug`なら`Index`や`IndexBody`、`IndexPre`）と同じ。`extends`するページの`mixin index`のように、最上位のmixinでも、モジュールが宣言するコンポーネントと同じ名前は停止する。`pre`で呼び出すときに追加する`〜Pre`と同じ名前のmixinがある。要素などの中で定義したmixinが、宣言していない変数に代入する、または呼び出す場所の`each`の変数を参照する。
+  - `extends`するページ（またはページが最上位で`include`したファイル）に、レイアウトのmixin（レイアウトが`include`するものを含む）と同じ名前の別のmixinがある（Pugはレイアウトのものを使う）。呼び出さなくても停止する。
+  - レイアウトのmixinを呼び出すページ:
+    - mixinが、レイアウトの宣言する変数（`block vars`の既定値、ページの値から計算した宣言、定義を囲む`each`の変数や、定義を囲むmixinの引数とローカル変数）を参照し、ページから渡せない。ページが`block vars`で同じ変数を渡すときと、ファイルの先頭のリテラルの定数は変換できる。あとで代入し直す、`n++`する、`list.push(x)`のようにメソッドを呼ぶ変数は、定数にしない。
+    - mixinが参照する定数と同じ名前の変数を、ページが宣言する。
+    - mixinが参照する名前を、呼び出す場所の`each`が宣言する。
+  - ファイル内で定義したmixinと同じ名前のmixinを`include`する場合は、定義が`include`より後ならそのまま変換し（Pugも後の定義を使う）、定義が前の場合と、`include`と定義の間で呼び出す場合は停止する。
+  - レイアウトが、ページの`block`の中で宣言した変数を、そのblockより後で読む（Pugはその値を使うが、レイアウトのコンポーネントはpropsを読む）。レイアウトか`block vars`で宣言する。
+  - テンプレートの変数名が、そのファイルが描画するコンポーネントの名前と同じ（`each Item in items`の中で`+item`を呼ぶなど）。変数名を変える。
+  - `include`したファイルの、要素などの中で定義したmixinを呼び出し、そのmixinが次のどれかを参照する。
+    - そのファイルで宣言した変数（定数にできないもの）。`extends`するファイルを`include`したときは、そのファイルの最上位のmixinも同じ条件になる。
+    - 定義を囲む`each`の変数か、定義を囲むmixinの引数。
+    - 呼び出す場所の`each`が宣言する名前。
+    - 呼び出す側が同じ名前で宣言し直す定数。
+  - `include`と`extends`で参照するファイルを変換できないときは、参照する側も同じ理由で`not converted:`になる。
+  - `include`が`refused:`になる条件は、前述の一覧のとおり。
+- mixinと本文が同じファイルにあるとき（`header.c-header ...`と`mixin ...`が並ぶ）は、mixinは名前付きexport、本文は`export default`のコンポーネント（`〜Body`）になる。mixinに渡すブロック（`+pSub`の下に書いた中身と、mixinの中の`block`/`if block`）は`children`になる。mixinのほかに`//`のコメントがあるだけのファイルも、本文のあるファイルになる（コメントは`include`した場所に出力される）。`locals["blocks-v2"]`はデータファイルの値（`props.data`）になる。データファイルの名前（`blog_news.yml`なら`blog_news`）をPugの変数として参照していた箇所は、`data.blog_news`になる。
 - mixinだけのファイルの先頭にある宣言（`- const TABLE = { ... }`）は、モジュールのトップレベルの定数になり、どのmixinからも参照できる。どのmixinも参照しない宣言は出力しない。ページが渡す値や`locals`/`block`を参照する宣言（`- const t = pageTitle`）は定数にできないので、`warning:`を表示して出力しない。手で書く。mixinがその定数に代入する（`- X = ...`）ときも`warning:`を表示する。
 - Pugの代入（`- breadcrumbs = pageBreadcrumbs`、`- x = true` ... `- x = false`）は、その位置で実行され、propsの名前への代入はローカル変数（初期値はpropsの値）への代入になる。includeしたファイルとmixinには、その変数が渡される。
-- `//`のコメント（PugがHTMLコメントにする）は、JSXに書けないので変換時に削除される。
+- `//`のコメントは、Pugと同じくHTMLコメントになる（JSXには書けないので`html("<!--...-->")`で出力する）。`//-`のコメントは出力しない。
 - データ: `data.yml`と`blocks.js`のようなファイルは、Pugではファイル名がそのまま変数（`data`、`blocks`）だった。v3では`data.<ファイル名>`（`data.data`、`data.blocks`）になる。`.js`のデータが文字列を返すだけなら、中身のHTMLをそのままデータのディレクトリに置く（`blocks.html`）。名前が重なるときは§4の注意を読む。
 - レイアウトの指定は拡張子なしにする（`"layout": "sub.pug"` → `"sub"`）。
   - 変換スクリプトは、`__assets`の下のsidecarの最上位の`layout`と、`.html`のfront matterにある`layout`のうち、`.pug`で終わるものを対象にする。拡張子を外したコピーを`<out>`の同じパスに書き込む（ソースは書き換えない）。sidecarは、同じ場所に同名のページ`.pug`/`.html`/`.tsx`/`.jsx`がある`.json`である。ページと対でないJSONはデータなので読み込まない。
