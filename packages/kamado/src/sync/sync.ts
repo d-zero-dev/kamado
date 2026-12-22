@@ -34,6 +34,7 @@ export const SYNC_OPTION_KEYS = [
 	'yes',
 	'cacheDir',
 	'write',
+	'signal',
 ] as const satisfies readonly (keyof SyncOptions)[];
 
 /** An operation of `ui.syncFunctions`, as the core gives it. */
@@ -238,6 +239,9 @@ export async function runSync(
 	target: string,
 	options: SyncRun = {},
 ): Promise<SyncReport> {
+	if (options.signal?.aborted === true) {
+		throw new SyncError('cancelled', 'the sync was cancelled');
+	}
 	const write = options.write ?? ((text: string) => process.stderr.write(text));
 	const core = native();
 	const handle = core.uiOpen(
@@ -247,6 +251,9 @@ export async function runSync(
 	// The run of this sync, kept in an object: it is set by a callback, which the type checker does
 	// not follow into a plain variable.
 	const started: { run?: Run } = {};
+	const cancel = (): void => started.run?.cancel();
+	// No abort can come between here and the start of the run: nothing is awaited.
+	options.signal?.addEventListener('abort', cancel);
 	try {
 		const { syncFunctions } = JSON.parse(core.uiServer(handle)) as {
 			syncFunctions?: SyncFunctionConfig[];
@@ -368,6 +375,7 @@ export async function runSync(
 			}
 		}
 	} finally {
+		options.signal?.removeEventListener('abort', cancel);
 		// The editor is let go.
 		// What the script left running goes with the sync (only this sync's: another sync of the
 		// same process is not ours to stop).
@@ -419,7 +427,12 @@ export function describeCounts(summary: SyncSummary): string {
  * name.
  *
  * The script runs in a process of its own, with the privileges of the caller, on the pages as
- * `kamado pages` lists them. A script that has `write` is an export: the difference is what would
+ * `kamado pages` lists them. That process is the leader of a process group, which is stopped
+ * (`SIGKILL`) when the sync ends, with what the script started in it; it has no controlling
+ * terminal, and a signal of the terminal such as Ctrl-C does not reach it. `sync()` handles no
+ * signal: a program that does, and runs on, cancels the sync with `options.signal`.
+ *
+ * A script that has `write` is an export: the difference is what would
  * change outside, and `write` runs only once the changes are confirmed. A script that has none is
  * an import: `read` returns the pages the data has, in the range `select` returned, and the files
  * of the local repository are changed to match (a page of the range that `read` does not return is
@@ -431,13 +444,14 @@ export function describeCounts(summary: SyncSummary): string {
  * @param configPath - Absolute path of `kamado.config.jsonc`
  * @param target - The name of an operation of `ui.syncFunctions`, or the path of a script
  * (relative to the cwd)
- * @param options - `yes`, `cacheDir` and where the log goes
+ * @param options - `yes`, `cacheDir`, where the log goes, and the signal that cancels the sync
  * @returns Whether anything was applied, and what the changes were
  * @throws {SyncError} when the script fails (`kind: 'failed'`, with the message of the script and
  * the `phase`: `write` means that what is outside may be half written), what it returned cannot be
  * applied (`invalid`, with every problem), the core refuses the edits or the site changed while an
  * export waited (`refused`), there are changes and `yes` is not set (`unconfirmed`), or the run was
- * stopped from outside (`cancelled`)
+ * stopped from outside (`cancelled`: by `options.signal`, with `phase: 'write'` when the script was
+ * writing)
  * @throws {Error} when the config or the pages cannot be read, no script is found, or `options` has
  * a key that is not in {@link SYNC_OPTION_KEYS} (`unknown option: <key>`)
  * @example
