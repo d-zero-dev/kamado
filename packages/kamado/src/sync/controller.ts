@@ -101,6 +101,8 @@ export interface SyncState {
 		readonly total: number;
 		readonly unsaved: { readonly total: number; readonly listed: readonly string[] };
 		readonly gitUnavailable: boolean;
+		/** git did not answer: whether it can bring the files back is not known. */
+		readonly gitDidNotAnswer?: boolean;
 	};
 	readonly applied?: { readonly count: number };
 	readonly refused?: {
@@ -447,6 +449,7 @@ export function createSyncController(options: SyncControllerOptions): SyncContro
 						listed: current.summary.unsaved.slice(0, MAX_UNSAVED).map(fit),
 					},
 					gitUnavailable: current.summary.gitUnavailable === true,
+					...(current.summary.gitDidNotAnswer ? { gitDidNotAnswer: true } : {}),
 				};
 			}
 			if (current.applied !== undefined) {

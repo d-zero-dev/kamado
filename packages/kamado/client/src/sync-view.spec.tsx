@@ -301,6 +301,19 @@ describe('the differences to apply', () => {
 		);
 		expect(html).not.toContain('have changes that git cannot bring back');
 	});
+
+	test('does not say there is no repository when git did not answer', () => {
+		const html = view({
+			state: state({
+				...review,
+				summary: { ...review.summary!, gitUnavailable: true, gitDidNotAnswer: true },
+			}),
+			tab: 'deleted',
+		});
+		expect(html).toContain('git failed or did not answer in time');
+		expect(html).toContain('role="alert"');
+		expect(html).not.toContain('not a repository');
+	});
 });
 
 describe('an export', () => {
