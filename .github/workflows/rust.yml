@@ -1,9 +1,14 @@
 name: Rust
 
-# Runs for a pull request or a push that changes Rust, and as the `full` job of the
-# Full CI (full-ci.yml) before a release and every night.
+# Runs on Linux for a pull request or a push that changes Rust, and on macOS as well as
+# the `full` job of the Full CI (full-ci.yml) before a release and every night.
 on:
   workflow_call:
+    inputs:
+      macos:
+        description: Run on macOS too
+        type: boolean
+        default: false
   push:
     branches:
       # main gets the release commit (`lerna version`), which changes Cargo.lock.
@@ -40,10 +45,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - macOS-latest
-          - ubuntu-latest
-          - ubuntu-24.04-arm
+        # GitHub often has no macOS runner to give, so only the Full CI asks for one.
+        os: ${{ fromJSON(inputs.macos && '["macOS-latest", "ubuntu-latest", "ubuntu-24.04-arm"]' || '["ubuntu-latest", "ubuntu-24.04-arm"]') }}
         node: [26]
 
     runs-on: ${{ matrix.os }}

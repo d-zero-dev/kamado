@@ -1,9 +1,10 @@
 name: Full CI
 
 # The Full CI (rule 32): on Release PRs (the release label) and on the Nightly
-# (workflow_dispatch). Other pull requests skip the job, and full-ci-ok passes.
-# The checks are those of rust.yml (three platforms, the whole pipeline through the
-# addon), which also runs on its own for a pull request that changes Rust.
+# (workflow_dispatch). Other pull requests skip the jobs, and full-ci-ok passes.
+# `full` is rust.yml (the whole pipeline through the addon) on three platforms; rust.yml
+# also runs on its own, without macOS, for a pull request that changes Rust. `test-macos`
+# runs the tests of the Minimum CI (test.yml), which uses Linux only, on macOS.
 # Required check: full-ci-ok.
 on:
   workflow_dispatch:
@@ -19,10 +20,30 @@ jobs:
   full:
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'release')
     uses: ./.github/workflows/rust.yml
+    with:
+      macos: true
+
+  test-macos:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'release')
+    runs-on: macOS-latest
+    # The limit of `test` in test.yml, for the same reason.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+      - run: npm install --global corepack@0.37.0
+      - run: corepack enable
+      - run: yarn install --immutable
+      - run: yarn build
+      - run: yarn test
 
   full-ci-ok:
     if: always()
-    needs: [full]
+    needs: [full, test-macos]
     runs-on: ubuntu-latest
     steps:
       # `needs.*.result` of a matrix job misses a leg that was cancelled because no runner

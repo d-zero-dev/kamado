@@ -2,7 +2,8 @@ name: Test
 
 # The Minimum CI (rule 32). Required checks: ci-ok and lines-check.
 # sync/** carries the merge of a release back to dev, tested before dev moves (rule 25).
-# The wider checks run in the Full CI (full-ci.yml), through rust.yml.
+# Every job runs on Linux, as GitHub often has no macOS runner to give. The wider checks,
+# macOS included, run in the Full CI (full-ci.yml).
 # The merge queue of dev runs this check on the PR put on top of the latest
 # dev, so a PR does not have to be brought up to date by hand.
 on:
@@ -17,7 +18,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: macOS-latest
+    runs-on: ubuntu-latest
     # One test that hangs ends after 10 minutes (vitest.config.ts); several in a row would hold the
     # runner for hours. The job takes less than 20 minutes.
     timeout-minutes: 60
@@ -43,7 +44,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: '**/node_modules'
-          key: os-macOS-latest-node26-${{ hashFiles('yarn.lock') }}
+          key: os-ubuntu-latest-node26-${{ hashFiles('yarn.lock') }}
 
       - name: Install dependencies for Renovate/Dependabot
         if: github.actor == 'renovate[bot]' || github.actor == 'dependabot[bot]'
