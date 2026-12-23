@@ -18,6 +18,9 @@ permissions:
 jobs:
   test:
     runs-on: macOS-latest
+    # One test that hangs ends after 10 minutes (vitest.config.ts); several in a row would hold the
+    # runner for hours. The job takes less than 20 minutes.
+    timeout-minutes: 60
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

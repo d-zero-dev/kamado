@@ -9,6 +9,8 @@ import path from 'node:path';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 
+import { waitFor } from '../wait-for.test-util.js';
+
 const core = {
 	uiOpen: vi.fn<(configPath: string, optionsJson: string) => string>(),
 	uiServer: vi.fn<(handle: string) => string>(),
@@ -94,7 +96,7 @@ function scriptOf(body: string) {
  * @param mark - The file it tells it in
  */
 async function pidOf(mark: string): Promise<number> {
-	await vi.waitFor(() => expect(existsSync(mark)).toBe(true), { timeout: 10_000 });
+	await waitFor(() => expect(existsSync(mark)).toBe(true));
 	return Number(readFileSync(mark, 'utf8'));
 }
 
@@ -103,9 +105,7 @@ async function pidOf(mark: string): Promise<number> {
  * @param pid - Its pid
  */
 async function gone(pid: number): Promise<void> {
-	await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow('ESRCH'), {
-		timeout: 10_000,
-	});
+	await waitFor(() => expect(() => process.kill(pid, 0)).toThrow('ESRCH'));
 }
 
 describe('sync with a signal', () => {

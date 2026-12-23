@@ -140,6 +140,9 @@ describe('the lock', () => {
 	test('one that is held is waited for, and then refused as locked', async () => {
 		const lock = `${file}.lock`;
 		await writeFile(lock, 'another kamado');
+		// A lock that is older than 10 s is taken over, and a loaded machine can wait that long here.
+		const later = new Date(Date.now() + 3_600_000);
+		await utimes(lock, later, later);
 		const error = await withLock(file, async () => {}, { attempts: 3, pauseMs: 1 }).catch(
 			(error_: unknown) => error_,
 		);

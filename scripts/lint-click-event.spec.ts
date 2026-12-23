@@ -1,15 +1,12 @@
-import { execFile } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 
-const run = promisify(execFile);
+import { oxlintReports, stdoutOf } from './lint-report.test-util.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-const BIN = path.join(ROOT, 'node_modules', '.bin');
 
 // The click is on the line of `CLICK_LINE`; the other events are on the lines after it.
 // `command` and `commandfor` come from a spread, as in the screen: React does not know them as props.
@@ -37,35 +34,9 @@ export function Screen() {
 const LISTENER_LINE = 2;
 const CLICK_LINE = 7;
 
-interface OxlintReport {
-	readonly diagnostics: readonly {
-		readonly code: string;
-		readonly labels: readonly { readonly span: { readonly line: number } }[];
-	}[];
-}
-
 interface MarkuplintReport {
 	readonly name: string;
 	readonly line: number;
-}
-
-/**
- * Runs a binary of `node_modules/.bin` that exits with 1 when it reports.
- * @param bin - The name of the binary
- * @param args - Its arguments
- * @returns What it printed on stdout
- */
-async function stdoutOf(bin: string, args: readonly string[]): Promise<string> {
-	try {
-		const { stdout } = await run(path.join(BIN, bin), args, { cwd: ROOT });
-		return stdout;
-	} catch (error) {
-		// A report is an exit with a code, and the report is what was printed.
-		if (error instanceof Error && 'stdout' in error && typeof error.stdout === 'string') {
-			return error.stdout;
-		}
-		throw error;
-	}
 }
 
 describe('the click of a button is a command, and the other events are allowed', () => {
@@ -84,15 +55,7 @@ describe('the click of a button is a command, and the other events are allowed',
 	});
 
 	test('oxlint reports `onClick` and a click listener, and nothing of the other events', async () => {
-		const out = await stdoutOf('oxlint', [
-			'-c',
-			path.join(ROOT, 'oxlint.config.mts'),
-			'-f',
-			'json',
-			file,
-		]);
-		const { diagnostics } = JSON.parse(out) as OxlintReport;
-		expect(diagnostics.map((d) => [d.code, d.labels[0]?.span.line])).toStrictEqual([
+		expect(await oxlintReports(file)).toStrictEqual([
 			['@d-zero(no-click-event)', LISTENER_LINE],
 			['@d-zero(no-click-event)', CLICK_LINE],
 		]);

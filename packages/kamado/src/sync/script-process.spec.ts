@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 
+import { waitFor } from '../wait-for.test-util.js';
 import { runScript, type RunOutcome, type ScriptLog } from './runner.js';
 
 let dir: string;
@@ -96,7 +97,7 @@ describe('cancel (a script of read)', () => {
 			inputDir: '/site/src',
 			onLog: (log) => logs.push(log),
 		});
-		await vi.waitFor(() => expect(logs.length).toBeGreaterThan(0), { timeout: 10_000 });
+		await waitFor(() => expect(logs.length).toBeGreaterThan(0));
 		handle.cancel();
 		expect(await handle.done).toEqual({ kind: 'cancelled' });
 		// asked twice, or after the end: nothing changes

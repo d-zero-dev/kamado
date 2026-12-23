@@ -78,13 +78,15 @@ describe('readGit', () => {
 describe('readGit that cannot be answered', () => {
 	test('is nothing when `git` takes longer than the time it is given', async () => {
 		// A `git` that never answers in time, first on the PATH.
-		await writeFile(path.join(dir, 'git'), '#!/bin/sh\nexec sleep 10\n');
+		await writeFile(path.join(dir, 'git'), '#!/bin/sh\nexec sleep 300\n');
 		await chmod(path.join(dir, 'git'), 0o755);
 		vi.stubEnv('PATH', `${dir}${path.delimiter}${process.env['PATH'] ?? ''}`);
+		// The time of the product, and not the one `vitest.config.ts` gives the other tests.
+		vi.stubEnv('KAMADO_GIT_TIMEOUT_MS', '');
 		const started = Date.now();
 		expect(await readGit(dir)).toBeNull();
-		expect(Date.now() - started).toBeLessThan(8000);
-	}, 15_000);
+		expect(Date.now() - started).toBeLessThan(300_000);
+	});
 
 	test('is nothing when `git` is not installed', async () => {
 		vi.stubEnv('PATH', dir);

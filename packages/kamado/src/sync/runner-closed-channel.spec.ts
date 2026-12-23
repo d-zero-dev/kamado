@@ -11,6 +11,7 @@ import path from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 
+import { waitFor } from '../wait-for.test-util.js';
 import { runScript, type RunRequest } from './runner.js';
 
 let dir: string;
@@ -89,7 +90,7 @@ describe('a stand-in child that closes its channel and stays alive', () => {
 				`the script ended before it finished writing (signal SIGKILL; ${CHANNEL_CLOSED}`,
 			),
 		});
-		await vi.waitFor(() => expect(isAlive(childFile)).toBe(false));
+		await waitFor(() => expect(isAlive(childFile)).toBe(false));
 	});
 
 	test('fails the run when it closed the channel before it returned, and is stopped', async () => {
@@ -103,7 +104,7 @@ describe('a stand-in child that closes its channel and stays alive', () => {
 				`the script ended before it returned (signal SIGKILL; ${CHANNEL_CLOSED}`,
 			),
 		});
-		await vi.waitFor(() => expect(isAlive(childFile)).toBe(false));
+		await waitFor(() => expect(isAlive(childFile)).toBe(false));
 	});
 
 	test('is told as gone when it closed the channel while it waited to be asked to write, and the write is not sent', async () => {
@@ -116,7 +117,7 @@ describe('a stand-in child that closes its channel and stays alive', () => {
 			{ onGone },
 		);
 		expect(await run.done).toMatchObject({ kind: 'result' });
-		await vi.waitFor(() => expect(onGone).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(onGone).toHaveBeenCalledTimes(1));
 		expect(onGone.mock.calls[0]![0]).toMatchObject({
 			message: expect.stringContaining('the script ended while it waited to write'),
 		});
@@ -124,7 +125,7 @@ describe('a stand-in child that closes its channel and stays alive', () => {
 			kind: 'gone',
 			message: expect.stringContaining('the script ended before it was asked to write'),
 		});
-		await vi.waitFor(() => expect(isAlive(childFile)).toBe(false));
+		await waitFor(() => expect(isAlive(childFile)).toBe(false));
 	});
 });
 
@@ -177,7 +178,7 @@ describe('a script that calls process.disconnect() itself', () => {
 				`the script ended before it returned (signal SIGKILL; ${CHANNEL_CLOSED}`,
 			),
 		});
-		await vi.waitFor(() => expect(isAlive(script)).toBe(false));
+		await waitFor(() => expect(isAlive(script)).toBe(false));
 	});
 
 	test('is stopped when it goes on in write, and the write fails', async () => {
@@ -191,7 +192,7 @@ describe('a script that calls process.disconnect() itself', () => {
 				`the script ended before it finished writing (signal SIGKILL; ${CHANNEL_CLOSED}`,
 			),
 		});
-		await vi.waitFor(() => expect(isAlive(script)).toBe(false));
+		await waitFor(() => expect(isAlive(script)).toBe(false));
 	});
 
 	test('fails the run when it returns after it disconnected: nothing it returns can arrive', async () => {
@@ -213,7 +214,7 @@ describe('a script that calls process.disconnect() itself', () => {
 			{ onGone },
 		);
 		expect(await run.done).toMatchObject({ kind: 'result' });
-		await vi.waitFor(() => expect(onGone).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(onGone).toHaveBeenCalledTimes(1));
 		expect(onGone.mock.calls[0]![0]).toMatchObject({
 			message: expect.stringContaining('the script ended while it waited to write'),
 		});

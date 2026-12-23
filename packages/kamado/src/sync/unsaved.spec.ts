@@ -239,7 +239,7 @@ describe('findUnsaved', () => {
 		expect(result.unsaved).toHaveLength(2);
 		expect(result.unsaved).toContain(name(count - 1).slice('src/'.length));
 		expect(result.unsaved).toContain(name(0).slice('src/'.length));
-	}, 60_000);
+	});
 
 	test('handles many files, in as many calls as the command line needs', async () => {
 		repository();
