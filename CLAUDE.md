@@ -27,7 +27,7 @@ Node:
 
 - `yarn build`: Node側のビルド（`lerna run build`）
 - `yarn dev`: `lerna run dev`
-- `yarn test`: Vitestでテスト（test-timeout 60000）
+- `yarn test`: Vitestでテスト（test-timeoutとhook-timeoutは60000）
 - `yarn lint`: oxlint（型情報つき。先に`yarn build`が必要）/stylelint/markuplint/oxfmt/textlint/rustfmt/clippyを直列実行（修正あり）。CIは`yarn lint:check`（修正なし）。詳細は`docs/v3/development.md`の「lint」
 - リリースはRelease PRで行う（`yarn release*`はない）。`Release PR`ワークフローが系列ごとにRelease PRを作成する。マージすると、`publish.yml`がCargoのバージョンをリリースのバージョンに揃え（この変更はコミットしない）、アドオンをビルドして公開する。手順は`.claude/skills/npm-publish/SKILL.md`、系列の移行は`.claude/skills/major-rotation/SKILL.md`
 

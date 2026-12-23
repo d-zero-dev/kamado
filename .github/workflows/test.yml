@@ -98,5 +98,33 @@ jobs:
     if: always()
     needs: [test, commit-check]
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
     steps:
-      - run: test "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = false
+      # `needs.*.result` misses a job that was cancelled because no runner could be
+      # acquired ("The job was not acquired by Runner"), so the conclusion of every job
+      # in `needs` is read from this run as well: it must be success. Only commit-check
+      # may be skipped, and not on a pull request, where it runs. The other jobs are not
+      # read, as lines-check (required by itself) may still be running. A job is found by
+      # its id, so a job in `needs` takes no `name:`, no matrix and no `uses:`. The
+      # results in `needs` are checked last, so that the jobs are named first.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+          NEEDS_FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | {name, conclusion}')
+          unfinished=$(jq -rs --argjson needs "$NEEDS" '
+            . as $jobs
+            | $needs | keys[] as $name
+            | [$jobs[] | select(.name == $name) | .conclusion]
+            | if length == 0 then [null] else . end
+            | .[]
+            | select(. != "success" and ($name != "commit-check" or . != "skipped" or env.GITHUB_EVENT_NAME == "pull_request"))
+            | "\($name): \(.)"
+          ' <<< "$jobs")
+          if [ -n "$unfinished" ]; then
+            echo "$unfinished"
+            exit 1
+          fi
+          test "$NEEDS_FAILED" = false

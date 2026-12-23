@@ -123,3 +123,24 @@ describe('--out of sync', () => {
 		expect(empty.stderr).toContain('--out needs a file name');
 	});
 });
+
+// It quotes arguments and names of the site's files, which must not drive the terminal.
+describe('an error message', () => {
+	test('spells out the control characters of what it quotes', async () => {
+		const escape = String.fromCodePoint(27);
+		const result = await kamado('build', '--jobs', `${escape}[2J`);
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain(
+			'--jobs must be a positive integer or "auto": \\x1B[2J',
+		);
+		expect(result.stderr).not.toContain(`${escape}[2J`);
+	});
+
+	test('spells them out in the name of a command that is not one', async () => {
+		const escape = String.fromCodePoint(27);
+		const result = await kamado(`${escape}[2J`);
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain('unknown command: \\x1B[2J');
+		expect(result.stderr).not.toContain(`${escape}[2J`);
+	});
+});

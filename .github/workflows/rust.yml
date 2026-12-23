@@ -130,6 +130,11 @@ jobs:
       - name: Import with a range and export through the addon
         run: node --test crates/kd_napi/check/sync-select.check.mjs
 
+      # A signal ends the question of `kamado sync` with the exit code of the signal, also when
+      # the terminal, or the program the output was piped to, is gone.
+      - name: Stop a sync and the editor by signals
+        run: node --test crates/kd_napi/check/sync-signals.check.mjs
+
       # A relative cache directory is relative to the config file for the API and to the
       # directory the command was typed in for --cache-dir (RFC §13).
       - name: Resolve a relative cache directory
