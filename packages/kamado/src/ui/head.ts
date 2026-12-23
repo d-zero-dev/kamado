@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
 import nodePath from 'node:path';
 
+import { gitTimeout } from '../git-timeout.js';
+
 /**
  * What a commit holds of a file, as the core is told it (`head` of `uiDiff`, RFC §14.2): `null`
  * when the file is not in it, `'ignored'` when it is not and `.gitignore` applies to it,
@@ -78,10 +80,11 @@ function run(
 			env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
 			stdio: ['pipe', 'pipe', 'ignore'],
 		});
+		const limit = gitTimeout(options.timeoutMs ?? TIMEOUT_MS);
 		const timer = setTimeout(() => {
 			child.kill();
 			done(null);
-		}, options.timeoutMs ?? TIMEOUT_MS);
+		}, limit);
 		const chunks: Buffer[] = [];
 		let size = 0;
 		child.stdout.on('data', (chunk: Buffer) => {
@@ -129,15 +132,19 @@ export async function readHeadOid(cwd: string): Promise<string | null> {
  * The hash the repository names its objects with.
  * @param cwd - A directory of the repository
  * @returns `sha256` for a repository made with `--object-format=sha256`, `sha1` otherwise (a
- * `git` that does not know the option does not know that format either)
+ * `git` that does not know the option writes it back, and does not know that format either), or
+ * `null` when `git` could not be asked: then the format is not known, and must not be kept
  * @example
  * ```ts
  * await readObjectFormat('/site'); // 'sha1'
  * ```
  */
-export async function readObjectFormat(cwd: string): Promise<'sha1' | 'sha256'> {
+export async function readObjectFormat(cwd: string): Promise<'sha1' | 'sha256' | null> {
 	const out = await run(cwd, ['rev-parse', '--show-object-format'], { maxBytes: 64 });
-	return out?.toString('utf8').trim() === 'sha256' ? 'sha256' : 'sha1';
+	if (out === null) {
+		return null;
+	}
+	return out.toString('utf8').trim() === 'sha256' ? 'sha256' : 'sha1';
 }
 
 /**

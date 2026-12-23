@@ -97,7 +97,7 @@ export const en = {
 	'diff.reverted': '{name} put back to the value of HEAD',
 	'diff.headMoved':
 		'The commit that is checked out changed: nothing was written, and the marks were read again',
-	'diff.noHead': 'There is no commit to go back to: nothing was written',
+	'diff.noHead': 'The commit to go back to cannot be read: nothing was written',
 	'legend.where': 'Where a value is written:',
 	'legend.inFile': 'no label = the page file',
 	'legend.sidecar': 'sidecar = the .json next to the page',
@@ -382,7 +382,7 @@ export const ja: Record<MessageKey, string> = {
 	'diff.reverted': '{name} を HEAD の値に戻しました',
 	'diff.headMoved':
 		'チェックアウトしているコミットが変わったので、何も書き込まず、印を読み直しました',
-	'diff.noHead': '戻す先のコミットがありません。何も書き込んでいません',
+	'diff.noHead': '戻す先のコミットを読み取れません。何も書き込んでいません',
 	'legend.where': '値の書き場所:',
 	'legend.inFile': 'ラベルなし＝ページのファイル',
 	'legend.sidecar': 'sidecar＝ページの隣の .json',

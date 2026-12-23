@@ -581,7 +581,7 @@ export function createUiApp(editor: Editor, options: UiAppOptions): HonoApp {
 				const reverted = (await options.head?.revert(request)) ?? { kind: 'noHead' };
 				if (reverted.kind === 'noHead') {
 					return ctx.json(
-						{ error: 'noHead', message: 'there is no commit to go back to' },
+						{ error: 'noHead', message: 'the commit to go back to cannot be read' },
 						409,
 					);
 				}

@@ -17,6 +17,8 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 
+import { gitTimeout } from '../git-timeout.js';
+
 /** How long one `git status` may take: a status of a few thousand paths of a big repository. */
 const STATUS_TIMEOUT_MS = 30_000;
 
@@ -99,7 +101,7 @@ function ask(cwd: string, args: readonly string[]): Promise<Answer> {
 			args,
 			{
 				cwd,
-				timeout: ASK_TIMEOUT_MS,
+				timeout: gitTimeout(ASK_TIMEOUT_MS),
 				maxBuffer: ASK_MAX_BYTES,
 				windowsHide: true,
 				env: gitEnv(),
@@ -165,7 +167,7 @@ function status(cwd: string, files: readonly string[]): Promise<string | null> {
 			],
 			{
 				cwd,
-				timeout: STATUS_TIMEOUT_MS,
+				timeout: gitTimeout(STATUS_TIMEOUT_MS),
 				maxBuffer: STATUS_MAX_BYTES,
 				windowsHide: true,
 				env: gitEnv(),
