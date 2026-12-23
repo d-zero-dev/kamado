@@ -5,7 +5,14 @@
 // the shared config directly once the two agree.
 import base from '@d-zero/stylelint-config/base';
 
-delete base.rules['declaration-block-single-line-max-declarations'];
+const RULE = 'declaration-block-single-line-max-declarations';
+// A warning, not an error: lint keeps passing while it says that this file can go.
+if (!(RULE in base.rules)) {
+	console.warn(
+		`stylelint.base.mjs: the shared config no longer sets ${RULE}. Remove this file and extend @d-zero/stylelint-config/base in .stylelintrc.json.`,
+	);
+}
+delete base.rules[RULE];
 
 export default {
 	extends: ['@d-zero/stylelint-config/base'],
