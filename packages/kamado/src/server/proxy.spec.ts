@@ -207,6 +207,23 @@ describe('setProxyRoutes', () => {
 		spy.mockRestore();
 	});
 
+	// The line quotes the config and the error, which must not drive the terminal.
+	test('the control characters of the line of an error are spelled out', async () => {
+		const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const escape = String.fromCodePoint(27);
+		const { app } = setup({ '/api': `http://backend.test/${escape}[2J` }, () => {
+			throw new Error(`refused ${escape}[2J`);
+		});
+
+		await app.request('/api/x');
+
+		const logged = String(spy.mock.calls[0]![0]);
+		expect(logged).toContain('http://backend.test/\\x1B[2J');
+		expect(logged).toContain('refused \\x1B[2J');
+		expect(logged).not.toContain(`${escape}[2J`);
+		spy.mockRestore();
+	});
+
 	test('an invalid target or rewrite fails at setup and names the prefix', () => {
 		expect(() => setup({ '/api': 'not a url' })).toThrow(/^devServer\.proxy\.\/api: /);
 		expect(() =>

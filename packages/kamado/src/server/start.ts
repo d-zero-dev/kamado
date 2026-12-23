@@ -76,7 +76,9 @@ function formatRequest(log: RequestLog): string {
 			: log.status >= 400
 				? styleText('yellow', '!')
 				: styleText('green', '✔');
-	const tail = log.error === undefined ? '' : `\n${styleText('red', log.error)}`;
+	// An error quotes text of the site's files, which must not drive the terminal.
+	const tail =
+		log.error === undefined ? '' : `\n${styleText('red', showControlsByLine(log.error))}`;
 	return `  ${mark} ${log.pathname} ${styleText('dim', `${log.kind} ${log.ms}ms`)}${tail}`;
 }
 
@@ -168,7 +170,8 @@ export async function start(
 		// The failure to start is what the caller acts on; a failure to release
 		// the renderer as well goes to the log instead of hiding it.
 		await close().catch((error_: unknown) => {
-			write(`${error_ instanceof Error ? error_.message : String(error_)}\n`);
+			const message = error_ instanceof Error ? error_.message : String(error_);
+			write(`${showControlsByLine(message)}\n`);
 		});
 		const { code, address } = (error ?? {}) as NodeJS.ErrnoException & {
 			address?: string;
@@ -203,7 +206,8 @@ export async function start(
 	const shutdown = () => {
 		void closeServers()
 			.catch((error: unknown) => {
-				write(`${error instanceof Error ? error.message : String(error)}\n`);
+				const message = error instanceof Error ? error.message : String(error);
+				write(`${showControlsByLine(message)}\n`);
 			})
 			.then(() => {
 				void close().finally(() => process.exit(0));
