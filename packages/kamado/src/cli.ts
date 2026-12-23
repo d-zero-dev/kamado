@@ -13,6 +13,7 @@ import { pagesCommand } from './pages-command.js';
 import { start } from './server/start.js';
 import { summarize } from './summary.js';
 import { syncCommand } from './sync/command.js';
+import { showControls, showControlsByLine } from './sync/terminal.js';
 import { uiCommand } from './ui/command.js';
 import { settingsCommand } from './ui/settings-command.js';
 import { defaultSettingsFile } from './ui/settings.js';
@@ -301,7 +302,9 @@ async function main(argv: readonly string[]): Promise<number> {
 			return 0;
 		}
 		default: {
-			console.error(styleText(['bold', 'red'], `unknown command: ${command}`));
+			console.error(
+				styleText(['bold', 'red'], `unknown command: ${showControls(command)}`),
+			);
 			console.log(USAGE);
 			return 1;
 		}
@@ -312,6 +315,7 @@ try {
 	process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
 	const message = error instanceof Error ? error.message : String(error);
-	console.error(styleText(['bold', 'red'], message));
+	// It quotes arguments and names of the site's files, which must not drive the terminal.
+	console.error(styleText(['bold', 'red'], showControlsByLine(message)));
 	process.exitCode = 1;
 }

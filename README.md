@@ -40,6 +40,7 @@ Lerna is kept for versioning and publishing the two workspace packages (`kamado`
 - Node.js 24.11 or later (Volta pins 26.x)
 - Yarn 4 (via Corepack)
 - Rust: at least the `rust-version` of [`Cargo.toml`](Cargo.toml); CI uses the version in [`.github/actions/setup-rust/action.yml`](.github/actions/setup-rust/action.yml)
+- `jq` (`yarn test` runs the script of the required check `ci-ok` with it)
 
 ### Commands
 

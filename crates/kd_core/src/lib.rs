@@ -2723,6 +2723,65 @@ mod tests {
 	}
 
 	#[test]
+	fn a_layer_order_that_an_import_overrides_is_in_the_report_of_the_build() {
+		let (site, _) = style_site("styles-layer-order");
+		site.write(
+			"src/css/order.css",
+			"@import 'base.css' layer(low);\n@layer high, low;\n",
+		);
+		let loaded = site.config(r#", "styles": { "banner": "" }"#);
+
+		let report = build(&loaded, &BuildOptions::default()).unwrap();
+
+		let order: Vec<&String> = report
+			.warnings
+			.iter()
+			.filter(|w| w.contains("order.css"))
+			.collect();
+		assert_eq!(order.len(), 1, "{:?}", report.warnings);
+		assert!(
+			order[0].contains("order.css: @layer high, low; does not set this order"),
+			"{order:?}"
+		);
+		assert!(site.read("out/css/order.css").contains("@layer high, low;"));
+	}
+
+	#[test]
+	fn a_cached_stylesheet_repeats_the_layer_order_warning() {
+		let (site, _) = style_site("styles-layer-order-cached");
+		site.write(
+			"src/css/order.css",
+			"@import 'base.css' layer(low);\n@layer high, low;\n",
+		);
+		let loaded = site.config(r#", "styles": { "banner": "" }"#);
+		let opts = BuildOptions {
+			incremental: true,
+			jobs: Some(1),
+			..Default::default()
+		};
+		let first = build(&loaded, &opts).unwrap();
+		let first_order: Vec<&String> = first
+			.warnings
+			.iter()
+			.filter(|w| w.contains("order.css"))
+			.collect();
+		assert_eq!(first_order.len(), 1, "{:?}", first.warnings);
+		let second = build(&loaded, &opts).unwrap();
+		let order = second
+			.assets
+			.iter()
+			.find(|a| a.input_path.ends_with("order.css"))
+			.expect("order.css");
+		assert_eq!(order.status, Status::Cached);
+		let second_order: Vec<&String> = second
+			.warnings
+			.iter()
+			.filter(|w| w.contains("order.css"))
+			.collect();
+		assert_eq!(second_order, first_order);
+	}
+
+	#[test]
 	fn a_stylesheet_is_rebuilt_when_an_import_or_the_config_changes() {
 		let (site, loaded) = style_site("styles-incremental");
 		let run = |loaded: &Loaded| {
