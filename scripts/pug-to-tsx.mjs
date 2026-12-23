@@ -127,8 +127,8 @@ for (const name of ['pages', 'skip', 'include-comment', 'copy']) {
 		process.exit(1);
 	}
 }
-// The build reads every @include from the root of one preset: with a second one, a file
-// under it would be left out of the page without a word.
+// The build reads every @include from the root of one preset, and a second includeComment
+// in html.includes is a config error.
 if (includeRootFlags.length > 1) {
 	console.error(
 		'--include-comment is given more than once: the build reads every @include from one root, so name one directory that is a parent of all of them',

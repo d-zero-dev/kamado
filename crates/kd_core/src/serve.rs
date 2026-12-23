@@ -2983,4 +2983,27 @@ mod tests {
 		assert_eq!(back.job.page, 2);
 		assert_eq!(serve.replans(), 2);
 	}
+
+	#[test]
+	fn a_repeated_include_entry_stops_the_server_from_opening() {
+		let site = Site::new("repeated-includes");
+		site.write("src/a.html", "<p>a</p>");
+		site.write(
+			"kamado.config.jsonc",
+			r#"{ "dir": { "input": "src", "output": "out" }, "build": { "cacheDir": ".cache" }, "html": { "includes": [ { "preset": "ssi" }, { "preset": "ssi" } ] } }"#,
+		);
+		let loaded = crate::load(&format!("{}/kamado.config.jsonc", site.root)).unwrap();
+		let opened = Serve::open(
+			loaded,
+			BuildOptions {
+				esbuild_version: Some("0.1.0".to_owned()),
+				..Default::default()
+			},
+			"file:///runtime.js",
+		);
+		let Err(error) = opened else {
+			panic!("the server opened with a repeated entry")
+		};
+		assert!(error.contains(r#"already has the preset "ssi""#), "{error}");
+	}
 }

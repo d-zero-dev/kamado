@@ -4239,4 +4239,130 @@ mod tests {
 		}
 		assert!(!std::path::Path::new(&format!("{}/out/a.html", site.root)).exists());
 	}
+
+	#[test]
+	fn an_include_entry_that_repeats_an_earlier_one_is_a_configuration_error() {
+		const COMMON: &str = r#", with the lowest common parent directory as its root (or move the files into one directory), and write the paths that start with "/" from that root"#;
+		let site = Site::new("repeated-includes");
+		site.write("src/a.html", "<p>a</p>");
+		for (entries, what, advice) in [
+			(
+				r#"{ "preset": "ssi" }, { "preset": "ssi", "dir": "/home/www/" }"#,
+				r#"the preset "ssi""#,
+				"",
+			),
+			(
+				r#"{ "preset": "includeComment", "root": "libs" }, { "preset": "includeComment", "root": "htdocs" }"#,
+				r#"the preset "includeComment""#,
+				COMMON,
+			),
+			(
+				r#"{ "preset": "burgerEditorImport", "root": "libs" }, { "preset": "burgerEditorImport", "root": "htdocs" }"#,
+				r#"the preset "burgerEditorImport""#,
+				COMMON,
+			),
+			// Names are matched without case, as in the page.
+			(
+				r#"{ "selector": "[data-include]", "attr": "data-include", "root": "libs" }, { "selector": "[DATA-INCLUDE]", "attr": "DATA-INCLUDE", "root": "htdocs", "replace": "children" }"#,
+				"the same selector and attr",
+				COMMON,
+			),
+			(
+				r#"{ "selector": "p", "attr": "data-include", "root": "libs" }, { "selector": "p", "attr": "data-include", "root": "libs", "pick": "section" }"#,
+				"the same selector and attr",
+				"",
+			),
+			// The same elements, written with another case, quotes or spaces.
+			(
+				r#"{ "selector": "p[data-include]", "attr": "data-include", "root": "libs" }, { "selector": "P[data-include]", "attr": "data-include", "root": "htdocs" }"#,
+				"the same selector and attr",
+				COMMON,
+			),
+			(
+				r#"{ "selector": "[data-x=\"a\"]", "attr": "data-include", "root": "libs" }, { "selector": "[data-x=a]", "attr": "data-include", "root": "htdocs" }"#,
+				"the same selector and attr",
+				COMMON,
+			),
+			(
+				r#"{ "selector": "div > p", "attr": "data-include", "root": "libs" }, { "selector": "div>p", "attr": "data-include", "root": "htdocs" }"#,
+				"the same selector and attr",
+				COMMON,
+			),
+		] {
+			for (layer, html) in [
+				("html.", format!(r#"{{ "includes": [ {entries} ] }}"#)),
+				(
+					"html.overrides[0].",
+					format!(
+						r#"{{ "overrides": [ {{ "pages": ["/none/**"], "includes": [ {entries} ] }} ] }}"#
+					),
+				),
+			] {
+				let loaded = site.config(&format!(r#", "html": {html}"#));
+				let err = run_build(&loaded).unwrap_err();
+				let expected = format!(
+					"{layer}includes[1]: {layer}includes[0] already has {what}, and only the first one is used: keep one{advice}"
+				);
+				assert!(err.ends_with(&expected), "{html}: {err}");
+			}
+		}
+		// The two entries need not be next to each other.
+		let loaded = site.config(
+			r#", "html": { "includes": [ { "preset": "ssi" }, { "preset": "includeComment", "root": "libs" }, { "preset": "ssi" } ] }"#,
+		);
+		let err = run_build(&loaded).unwrap_err();
+		assert!(
+			err.contains("html.includes[2]: html.includes[0] already has the preset \"ssi\""),
+			"{err}"
+		);
+		assert!(!std::path::Path::new(&format!("{}/out/a.html", site.root)).exists());
+	}
+
+	#[test]
+	fn include_entries_that_find_other_places_can_be_written_together() {
+		let site = Site::new("distinct-includes");
+		site.write("inc/c.html", "<b>comment</b>");
+		site.write("blocks/k.html", "<div data-bge-container=\"1\">block</div>");
+		site.write("one/a.html", "<i>one</i>");
+		site.write("two/b.html", "<i>two</i>");
+		site.write("out/s.html", "<u>ssi</u>");
+		site.write(
+			"src/a.html",
+			"<!-- @include(/c.html) --><!--#include virtual=\"/s.html\" --><p data-include=\"/a.html\"></p><p data-other=\"/b.html\"></p><div data-bge-container><div data-bgi=\"import\"><bge-import src=\"/k.html\"></bge-import></div></div>",
+		);
+		let loaded = site.config(
+			r#", "html": { "doctype": false, "format": false, "minify": false, "includes": [
+				{ "preset": "ssi" },
+				{ "preset": "includeComment", "root": "inc" },
+				{ "preset": "burgerEditorImport", "root": "blocks" },
+				{ "selector": "p", "attr": "data-include", "root": "one" },
+				{ "selector": "p", "attr": "data-other", "root": "two" }
+			] }"#,
+		);
+		let report = run_build(&loaded).unwrap();
+		assert_eq!(report.warnings, Vec::<String>::new());
+		assert_eq!(
+			site.read("out/a.html"),
+			"<b>comment</b><u>ssi</u><i>one</i><i>two</i><div data-bge-container=\"1\">block</div>"
+		);
+	}
+
+	#[test]
+	fn a_selector_written_another_way_is_not_a_repeat() {
+		let site = Site::new("reordered-selector");
+		site.write("one/a.html", "<i>one</i>");
+		site.write("two/a.html", "<i>two</i>");
+		site.write("src/a.html", "<p data-include=\"/a.html\"></p>");
+		// Another order in the list, and an extra `*`.
+		for (first, second) in [("p, div", "div, p"), ("[data-include]", "*[data-include]")] {
+			let loaded = site.config(&format!(
+				r#", "html": {{ "doctype": false, "format": false, "minify": false, "includes": [
+					{{ "selector": "{first}", "attr": "data-include", "root": "one" }},
+					{{ "selector": "{second}", "attr": "data-include", "root": "two" }}
+				] }}"#
+			));
+			run_build(&loaded).unwrap();
+			assert_eq!(site.read("out/a.html"), "<i>one</i>", "{second}");
+		}
+	}
 }

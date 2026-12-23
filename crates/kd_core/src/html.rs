@@ -414,6 +414,66 @@ fn compile_entities(
 	})
 }
 
+fn include_root_of(include: &Include) -> Option<&str> {
+	match include {
+		Include::Ssi { .. } => None,
+		Include::IncludeComment { root }
+		| Include::BurgerEditorImport { root }
+		| Include::Selector { root, .. } => Some(root),
+	}
+}
+
+/// Whether the two entries find the same places: any two of one preset, or two
+/// selector entries that are written for the same elements and attribute.
+fn find_the_same_places(a: &Include, b: &Include) -> bool {
+	match (a, b) {
+		(
+			Include::Selector {
+				selector, attr: x, ..
+			},
+			Include::Selector {
+				selector: other,
+				attr: y,
+				..
+			},
+		) => selector == other && x.eq_ignore_ascii_case(y),
+		_ => std::mem::discriminant(a) == std::mem::discriminant(b),
+	}
+}
+
+/// Refuses an entry of one `includes` list that repeats an earlier one: the
+/// earlier one takes every place the two would find, so the later one would be
+/// ignored without a word and the page would lose what it was to include.
+fn deny_repeated_includes(includes: &[Include], path: &str) -> Result<(), String> {
+	for (i, later) in includes.iter().enumerate() {
+		let Some((j, earlier)) = includes[..i]
+			.iter()
+			.enumerate()
+			.find(|(_, earlier)| find_the_same_places(earlier, later))
+		else {
+			continue;
+		};
+		// Exhaustive, so that a new kind of entry has to be looked at here.
+		let what = match later {
+			Include::Ssi { .. } => r#"the preset "ssi""#,
+			Include::IncludeComment { .. } => r#"the preset "includeComment""#,
+			Include::BurgerEditorImport { .. } => r#"the preset "burgerEditorImport""#,
+			Include::Selector { .. } => "the same selector and attr",
+		};
+		// Paths that start with "/" are read from the root, so a root that
+		// changes changes what they name, and a file not found is left out.
+		let advice = if include_root_of(earlier) == include_root_of(later) {
+			""
+		} else {
+			r#", with the lowest common parent directory as its root (or move the files into one directory), and write the paths that start with "/" from that root"#
+		};
+		return Err(format!(
+			"{path}includes[{i}]: {path}includes[{j}] already has {what}, and only the first one is used: keep one{advice}"
+		));
+	}
+	Ok(())
+}
+
 fn compile_layer(html: &Html, host: &str, root_dir: &str, path: &str) -> Result<Layer, String> {
 	let rules = html
 		.rules
@@ -427,6 +487,7 @@ fn compile_layer(html: &Html, host: &str, root_dir: &str, path: &str) -> Result<
 		.enumerate()
 		.map(|(i, v)| compile_include(v, host, root_dir, format!("{path}includes[{i}]")))
 		.collect::<Result<Vec<_>, _>>()?;
+	deny_repeated_includes(&includes, path)?;
 	let inject = html
 		.inject
 		.iter()

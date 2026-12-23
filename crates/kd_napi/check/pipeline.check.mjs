@@ -511,6 +511,42 @@ test('kamado build takes its globs from the cwd, also with the config file named
 	);
 });
 
+test('kamado build refuses an html.includes entry that repeats an earlier one', () => {
+	const config = makeSite(0);
+	const site = path.dirname(config);
+	writeFileSync(
+		config,
+		JSON.stringify({
+			dir: { input: 'src', output: 'out' },
+			build: { cacheDir: '.cache' },
+			pages: { layouts: { dir: 'src/_layouts' }, ignore: ['_layouts/**', '_parts/**'] },
+			html: {
+				format: false,
+				includes: [
+					{ preset: 'includeComment', root: 'libs' },
+					{ preset: 'includeComment', root: 'htdocs' },
+				],
+			},
+		}),
+	);
+
+	try {
+		const refused = spawnSync(process.execPath, [path.join(dist, 'cli.js'), 'build'], {
+			cwd: site,
+			encoding: 'utf8',
+		});
+
+		assert.equal(refused.status, 1, refused.stderr);
+		assert.match(
+			refused.stderr,
+			/html\.includes\[1\]: html\.includes\[0\] already has the preset "includeComment", and only the first one is used: keep one, with the lowest common parent directory as its root \(or move the files into one directory\), and write the paths that start with "\/" from that root/,
+		);
+		assert.equal(existsSync(path.join(site, 'out', 'index.html')), false);
+	} finally {
+		rmSync(site, { recursive: true, force: true });
+	}
+});
+
 test('pages lists the pages of the plan with their place in the tree, and renders and writes nothing', async () => {
 	// `many` pages, and the three of the site itself (index, plain and static).
 	const many = 30;
