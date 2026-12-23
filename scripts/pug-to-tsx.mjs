@@ -773,8 +773,6 @@ function newContext(file) {
 		// The calls of the mixins that come from a layout, or that an included file does not
 		// export by itself (`assertPassable`).
 		chainCalls: [],
-		// The literal values that the included files declare: name -> declaration.
-		includedConsts: new Map(),
 		// The names of the `each` loops that hide a variable of the same name.
 		overLoop: new Set(),
 		// The mixins of other modules that the calls need exported (`exportNeeds`).
@@ -1415,20 +1413,8 @@ function componentText(ctx, name, body, exported, params) {
 	);
 	const fromProps = needsExt.filter((n) => PROP_NAMES.has(n) && n !== 'meta');
 	const dataVars = needsExt.filter((n) => DATA_VARS.has(n));
-	const unpassed = needsExt.filter((n) => !PROP_NAMES.has(n) && !DATA_VARS.has(n));
-	// Pug sees what an included file declares, while the component of that file gives none
-	// of it back: a literal value is declared again, and the rest stops.
-	const external = unpassed.filter((n) => !ctx.includedDecls.has(n));
+	const external = needsExt.filter((n) => !PROP_NAMES.has(n) && !DATA_VARS.has(n));
 	const lines = [''];
-	for (const name of unpassed.filter((n) => ctx.includedDecls.has(n))) {
-		const code = ctx.includedConsts.get(name);
-		if (code === undefined || ctx.assigned.has(name)) {
-			throw new Error(
-				`${name} is declared by an included file and read after it, which the component cannot get: write it by hand`,
-			);
-		}
-		lines.push(`\t${code}`);
-	}
 	// The body may assign to an argument (`- options = options || {}`): a `let` then.
 	const isLet = (name) => ctx.assigned.has(name);
 	// What a name that a piece renames must not be.
@@ -1739,7 +1725,7 @@ function declaredNames(nodes, out = new Set()) {
  * cannot keep one as a constant.
  * @param nodes
  */
-function changedNames(nodes) {
+function changedNames(nodes, { synthetic = true } = {}) {
 	const changed = new Set();
 	const declared = new Set();
 	const rootOf = (node) =>
@@ -1776,7 +1762,7 @@ function changedNames(nodes) {
 			for (const c of n) walk(c);
 			return;
 		}
-		if (n.type === 'Code' && !n.buffer) {
+		if (n.type === 'Code' && !n.buffer && (synthetic || !n.synthetic)) {
 			try {
 				visit(acorn.parse(mapExpr(n.val), { ecmaVersion: 'latest' }));
 			} catch {
@@ -2000,15 +1986,27 @@ function separatedParams({ def, file }, mixins) {
 }
 
 /**
+ * The pieces of code that a node itself reads.
+ * @param n
+ */
+function codeOf(n) {
+	const out = [n.test, n.obj];
+	if (n.expr !== 'default') out.push(n.expr);
+	if (n.type === 'Code') out.push(n.val);
+	if (n.type === 'Mixin' && n.call && n.args) out.push(`[${n.args}]`);
+	for (const a of n.attrs ?? []) out.push(a.val);
+	return out.filter((code) => typeof code === 'string');
+}
+
+/**
  * The names that the code below the nodes reads, and of the files that they include.
  * @param nodes
  * @param file the file the nodes are of
- * @param out
+ * @param [options]
+ * @param [options.follow] whether to read the included files
+ * @param [options.out]
  */
-function namesReadBelow(nodes, file, out = new Set()) {
-	const add = (code) => {
-		if (typeof code === 'string') for (const name of namesIn(code)) out.add(name);
-	};
+function namesReadBelow(nodes, file, { follow = true, out = new Set() } = {}) {
 	const walk = (n) => {
 		if (!n || typeof n !== 'object') return;
 		if (Array.isArray(n)) {
@@ -2016,20 +2014,13 @@ function namesReadBelow(nodes, file, out = new Set()) {
 			return;
 		}
 		if (n.type === 'Include') {
+			if (!follow) return;
 			const abs = includedFile(n, file);
-			namesReadBelow(convertFile(abs).ast?.nodes ?? [], abs, out);
+			namesReadBelow(convertFile(abs).ast?.nodes ?? [], abs, { out });
 			return;
 		}
-		if (n.type === 'Mixin') {
-			if (!n.call) return;
-			if (n.args) add(`[${n.args}]`);
-		} else {
-			add(n.test);
-			add(n.obj);
-			if (n.expr !== 'default') add(n.expr);
-			if (n.type === 'Code') add(n.val);
-		}
-		for (const a of n.attrs ?? []) add(a.val);
+		if (n.type === 'Mixin' && !n.call) return;
+		for (const code of codeOf(n)) for (const name of namesIn(code)) out.add(name);
 		for (const key of ['block', 'consequent', 'alternate', 'nodes']) walk(n[key]);
 	};
 	walk(nodes);
@@ -2098,36 +2089,49 @@ function writesMarkup(nodes, file) {
 }
 
 /**
- * The declarations of literal values at the top of a file and of what it includes, whose
- * value is known without running it.
- * @param file
- * @param out name -> declaration
+ * Whether the value of an expression is known without running it.
+ * @param node
  */
-function literalDeclarations(file, out = new Map()) {
-	const nodes = convertFile(file).ast?.nodes ?? [];
-	const changed = changedNames(nodes);
-	const literal = (node) => {
-		switch (node?.type) {
-			case 'Literal': {
-				return true;
-			}
-			case 'UnaryExpression': {
-				return node.operator === '-' && literal(node.argument);
-			}
-			case 'ArrayExpression': {
-				return node.elements.every(literal);
-			}
-			case 'ObjectExpression': {
-				return node.properties.every((p) => !p.computed && literal(p.value));
-			}
-			default: {
-				return false;
-			}
+function isLiteral(node) {
+	switch (node?.type) {
+		case 'Literal': {
+			return true;
 		}
-	};
+		case 'UnaryExpression': {
+			return node.operator === '-' && isLiteral(node.argument);
+		}
+		case 'ArrayExpression': {
+			return node.elements.every(isLiteral);
+		}
+		case 'ObjectExpression': {
+			return node.properties.every((p) => !p.computed && isLiteral(p.value));
+		}
+		default: {
+			return false;
+		}
+	}
+}
+
+/**
+ * What an included file leaves in the variables of the file that includes it: Pug puts the
+ * file in place, so what it declares or assigns is the includer's too.
+ * @param file the included file
+ * @param out name -> the value it holds afterwards, or `undefined` for one that is not
+ * known without running the file
+ */
+function leftBehind(file, out = new Map()) {
+	const nodes = convertFile(file).ast?.nodes ?? [];
+	const isCode = (n) => n.type === 'Code' && !n.buffer;
+	// The writes below a tag, a condition or a loop, and what mutates a value in place.
+	const elsewhere = changedNames(
+		nodes.filter((n) => !isCode(n)),
+		{ synthetic: false },
+	);
+	const writes = new Map();
+	const values = new Map();
 	for (const n of nodes) {
-		if (n.type === 'Include') literalDeclarations(includedFile(n, file), out);
-		if (n.type !== 'Code' || n.buffer) continue;
+		if (n.type === 'Include') leftBehind(includedFile(n, file), out);
+		if (!isCode(n) || n.synthetic) continue;
 		let program;
 		try {
 			program = acorn.parse(n.val, { ecmaVersion: 'latest' });
@@ -2135,14 +2139,270 @@ function literalDeclarations(file, out = new Map()) {
 			// Code that does not parse stops the conversion of its file.
 			continue;
 		}
-		for (const d of program.body.flatMap((st) => st.declarations ?? [])) {
-			if (d.id.type !== 'Identifier' || changed.has(d.id.name) || !literal(d.init))
-				continue;
-			const value = n.val.slice(d.init.start, d.init.end);
-			out.set(d.id.name, `const ${d.id.name} = ${value};`);
+		const write = (name, init) => {
+			writes.set(name, (writes.get(name) ?? 0) + 1);
+			if (isLiteral(init)) values.set(name, n.val.slice(init.start, init.end));
+			else values.delete(name);
+		};
+		for (const st of program.body) {
+			const e = st.expression;
+			if (st.type === 'VariableDeclaration') {
+				for (const d of st.declarations) {
+					if (d.id.type === 'Identifier') write(d.id.name, d.init);
+				}
+			} else if (
+				e?.type === 'AssignmentExpression' &&
+				e.operator === '=' &&
+				e.left.type === 'Identifier'
+			) {
+				write(e.left.name, e.right);
+			} else {
+				const code = n.val.slice(st.start, st.end);
+				for (const name of changedNames([{ type: 'Code', val: code }])) {
+					elsewhere.add(name);
+				}
+			}
+		}
+	}
+	for (const name of declaredNames(nodes)) {
+		const known = writes.get(name) === 1 && values.has(name) && !elsewhere.has(name);
+		// What a file that this one includes left stays, unless this one writes it too.
+		if (known) out.set(name, values.get(name));
+		else if (writes.has(name) || elsewhere.has(name) || !out.has(name)) {
+			out.set(name, undefined);
 		}
 	}
 	return out;
+}
+
+/**
+ * The names that the bodies of the mixins of a file, and of what it includes, read and do
+ * not declare.
+ * @param nodes
+ * @param file
+ * @param [options]
+ * @param [options.follow] whether to take the mixins of the included files too
+ * @param [options.out]
+ */
+function namesReadByMixins(nodes, file, { follow = true, out = new Set() } = {}) {
+	const walk = (n) => {
+		if (!n || typeof n !== 'object') return;
+		if (Array.isArray(n)) {
+			for (const c of n) walk(c);
+			return;
+		}
+		if (n.type === 'Include') {
+			if (!follow) return;
+			const abs = includedFile(n, file);
+			namesReadByMixins(convertFile(abs).ast?.nodes ?? [], abs, { out });
+			return;
+		}
+		if (n.type === 'Mixin' && !n.call) {
+			const own = declaredNames(n.block.nodes);
+			if (n.args?.trim()) {
+				const head = `(${n.args}) => 0`;
+				const { params } = acorn.parseExpressionAt(head, 0, { ecmaVersion: 'latest' });
+				for (const param of params) {
+					for (const name of bindingNames(
+						param.type === 'RestElement' ? param.argument : param,
+					)) {
+						own.add(name);
+					}
+				}
+			}
+			for (const name of namesReadBelow(n.block.nodes, file)) {
+				if (!own.has(name)) out.add(name);
+			}
+		}
+		for (const key of ['block', 'consequent', 'alternate', 'nodes']) walk(n[key]);
+	};
+	walk(nodes);
+	return out;
+}
+
+/**
+ * A line of Pug code that is not in the source.
+ * @param at the node it is written for
+ * @param val
+ */
+function codeNode(at, val) {
+	return {
+		type: 'Code',
+		val,
+		buffer: false,
+		mustEscape: false,
+		isInline: false,
+		line: at.line,
+		column: at.column,
+		filename: at.filename,
+		synthetic: true,
+	};
+}
+
+/**
+ * Writes after each `include` what the included file leaves in the variables, since the
+ * component of that file gives none of it back. Only a name that is read after the include
+ * is written: an unused one would be an error of the types.
+ * @param nodes
+ * @param file
+ * @param writesMarkupHere whether the file is a template, not a file of mixins alone
+ */
+function carryIncluded(nodes, file, writesMarkupHere) {
+	// The includes, the reads and the mixin calls, in the order of the template.
+	const events = [];
+	// Whether the list is of a function of its own (a mixin, a loop), whose names are local.
+	const walk = (n, list, local) => {
+		if (!n || typeof n !== 'object') return;
+		if (Array.isArray(n)) {
+			for (const c of n) walk(c, n, local);
+			return;
+		}
+		if (n.type === 'Include') {
+			const include = { node: n, list, local, file: includedFile(n, file) };
+			events.push({ include });
+			return;
+		}
+		for (const code of codeOf(n)) events.push({ names: namesIn(code) });
+		if (n.type === 'Mixin' && n.call) events.push({ call: true });
+		const inner = local || n.type === 'Each' || (n.type === 'Mixin' && !n.call);
+		for (const key of ['block', 'consequent', 'alternate', 'nodes']) {
+			walk(n[key], list, inner);
+		}
+	};
+	walk(nodes, nodes, !writesMarkupHere);
+	const includes = events.filter((e) => e.include).map((e) => e.include);
+	if (includes.length === 0) return;
+	const ownMixins = namesReadByMixins(nodes, file, { follow: false });
+	for (const include of includes) {
+		const ast = convertFile(include.file).ast?.nodes ?? [];
+		include.declared = leftBehind(include.file);
+		const passed = (names) => [...names].filter((name) => !include.declared.has(name));
+		include.reads = passed(namesReadBelow(ast, include.file));
+		include.mixinReads = passed(namesReadByMixins(ast, include.file));
+	}
+	const added = [];
+	for (const [at, { include }] of events.entries()) {
+		if (!include) continue;
+		const after = events.slice(at + 1);
+		const called = after.some((e) => e.call);
+		const lines = [];
+		for (const [name, value] of include.declared) {
+			// By the template, a later include or a mixin of the file.
+			const read =
+				after.some((e) => e.names?.has(name) || e.include?.reads.includes(name)) ||
+				(called && ownMixins.has(name));
+			if (value === undefined) {
+				// What only a mixin of an included file reads, `assertPassable` stops on.
+				if (!read) continue;
+				throw new Error(
+					`${name} is declared by an included file and read after it, which the component cannot get: write it by hand`,
+				);
+			}
+			// A mixin of the file that declares the name reads it without being passed it.
+			const byMixin = called && includes.some((other) => other.mixinReads.includes(name));
+			if (read || byMixin) {
+				lines.push(`${include.local ? 'var ' : ''}${name} = ${value}`);
+			}
+		}
+		if (lines.length > 0) added.push({ include, val: lines.join('\n') });
+	}
+	for (const { include, val } of added) {
+		const { list, node } = include;
+		list.splice(list.indexOf(node) + 1, 0, codeNode(node, val));
+	}
+}
+
+/**
+ * Writes as an assignment a `var` that code before it does not see. The declarations of a
+ * component come before its JSX, so that `p= T` above `- var T = 'v'` would show the
+ * value, and a second `- var T` would change what is written above it. An assignment runs
+ * where it stands.
+ * @param nodes
+ * @param file
+ */
+function orderDeclarations(nodes, file) {
+	const read = new Set();
+	// Written without a declaration: a `var` after that would declare the name twice.
+	const assigned = new Set();
+	const mixins = namesReadByMixins(nodes, file);
+	const add = (names) => {
+		for (const name of names) read.add(name);
+	};
+	const code = (n) => {
+		let program;
+		try {
+			program = acorn.parse(n.val, { ecmaVersion: 'latest' });
+		} catch {
+			add(namesIn(n.val));
+			return;
+		}
+		const out = [];
+		let rewritten = false;
+		for (const st of program.body) {
+			const source = n.val.slice(st.start, st.end);
+			if (st.type !== 'VariableDeclaration' || st.kind !== 'var') {
+				out.push(source);
+				add(namesIn(source));
+				if (st.expression?.type === 'AssignmentExpression') {
+					const { left } = st.expression;
+					if (left.type === 'Identifier') {
+						assigned.add(left.name);
+						read.delete(left.name);
+					}
+				}
+				continue;
+			}
+			for (const d of st.declarations) {
+				const declarator = n.val.slice(d.start, d.end);
+				const name = d.id.type === 'Identifier' ? d.id.name : undefined;
+				if (
+					d.init &&
+					name !== undefined &&
+					!DATA_VARS.has(name) &&
+					(read.has(name) || assigned.has(name))
+				) {
+					out.push(declarator);
+					rewritten = true;
+					assigned.add(name);
+				} else {
+					out.push(`var ${declarator}`);
+				}
+				if (d.init) add(namesIn(n.val.slice(d.init.start, d.init.end)));
+				if (name !== undefined) read.delete(name);
+			}
+		}
+		if (rewritten) n.val = out.join('\n');
+	};
+	const walk = (n) => {
+		if (!n || typeof n !== 'object') return;
+		if (Array.isArray(n)) {
+			for (const c of n) walk(c);
+			return;
+		}
+		// The body of a mixin and a loop are functions of their own, and `block vars` gives
+		// the defaults of what a page passes.
+		if (n.type === 'Mixin' && !n.call) return;
+		if (n.type === 'Include') {
+			const abs = includedFile(n, file);
+			add(namesReadBelow(convertFile(abs).ast?.nodes ?? [], abs));
+			return;
+		}
+		if (n.type === 'Each') {
+			add(namesReadBelow([n], file));
+			return;
+		}
+		if (n.type === 'NamedBlock' && n.nodes.every((c) => c.type === 'Code' && !c.buffer)) {
+			return;
+		}
+		if (n.type === 'Code' && !n.buffer) {
+			code(n);
+		} else {
+			for (const c of codeOf(n)) add(namesIn(c));
+			if (n.type === 'Mixin') add(mixins);
+		}
+		for (const key of ['block', 'consequent', 'alternate', 'nodes']) walk(n[key]);
+	};
+	walk(nodes);
 }
 
 /**
@@ -2334,6 +2594,10 @@ function convertSource(file, info) {
 	const ast = parse(lex(src, { filename: file }), { filename: file, src });
 	info.ast = ast;
 	renameTakenNames(ast.nodes, file);
+	const template =
+		ast.nodes.some((n) => n.type === 'Extends') || writesMarkup(ast.nodes, file);
+	carryIncluded(ast.nodes, file, template);
+	if (template) orderDeclarations(ast.nodes, file);
 	const outFile = outFileOf(file);
 	const defs = ast.nodes.filter((n) => n.type === 'Mixin' && !n.call);
 	const inner = innerMixins(ast.nodes);
@@ -2383,7 +2647,14 @@ function convertSource(file, info) {
 			sameFile.values(),
 			new Map([...includedMixins(ast.nodes, file), ...top.mixins, ...sameFile]),
 		);
-		const { constants, constantCode } = moduleConstants(file, ast, contexts);
+		// A name that a template changes is not a constant: the mixin takes its value from
+		// each call.
+		const { constants, constantCode } = moduleConstants(
+			file,
+			ast,
+			contexts,
+			markup ? changedNames(ast.nodes) : undefined,
+		);
 		for (const def of [...defs, ...inner]) {
 			const params = paramsOf.get(def);
 			// What a file that includes this one sees: the mixins at the top.
@@ -2412,8 +2683,6 @@ function convertSource(file, info) {
 				for (const [k, v] of top.named) ctx.named.set(k, v);
 				for (const [k, v] of top.imports) ctx.imports.set(k, v);
 				for (const [k, v] of sameFile) ctx.mixins.set(k, v);
-				for (const n of top.includedDecls) ctx.includedDecls.add(n);
-				for (const [k, v] of top.includedConsts) ctx.includedConsts.set(k, v);
 				for (const p of params) {
 					if (p.pattern) for (const n of p.names) ctx.declared.add(n);
 					else ctx.declared.add(p.name);
@@ -3589,9 +3858,13 @@ function useStmt(stmt, ctx) {
 		// A prop that the code assigns is a local that starts as the prop, and what
 		// an included file or a mixin gets (it would read the prop otherwise).
 		if (PROP_NAMES.has(n)) ctx.shadowed.add(n);
-		ctx.hoisted.push(
-			PROP_NAMES.has(n) ? `let ${n}: any = (props as any).${n};` : `let ${n}: any;`,
-		);
+		// Pug reads what the page passes until the assignment runs, which shows where the
+		// name is read before it, or where it may not run.
+		const passed = ctx.used.has(n) || ctx.nesting > 0;
+		let start = '';
+		if (PROP_NAMES.has(n)) start = ` = (props as any).${n}`;
+		else if (passed) start = ` = (props as any).${n} ?? (props as any).meta?.${n}`;
+		ctx.hoisted.push(`let ${n}: any${start};`);
 	}
 	const typedCode = typedProgram(mapped, program);
 	return typedCode.endsWith(';') || typedCode.endsWith('}') ? typedCode : `${typedCode};`;
@@ -3964,6 +4237,7 @@ function node(n, ctx, depth) {
 			ctx.scope.pop();
 			ctx.overLoop = hiding;
 			ctx.declared = before;
+			for (const name of ctx.undeclared) ctx.declared.add(name);
 			ctx.lost = lostBefore;
 			// A parameter that the body does not read is an error of `noUnusedParameters`: the
 			// key goes, and the value starts with an underscore.
@@ -3998,9 +4272,6 @@ function node(n, ctx, depth) {
 				new Map([...ctx.mixins, ...(info.reachable ?? [])]),
 			);
 			for (const name of info.declares ?? []) ctx.includedDecls.add(name);
-			for (const [name, code] of literalDeclarations(abs)) {
-				ctx.includedConsts.set(name, code);
-			}
 			// The mixins of the files that the file includes are imported from those, when
 			// they are called.
 			for (const [name, m] of info.reachable ?? []) {

@@ -3320,6 +3320,63 @@ html
 				}, 120_000);
 			});
 
+			const VARIABLE_PAGES: Record<string, string> = {
+				'__assets/_libs/part/set.pug': "- var T = 'v'\n",
+				'__assets/_libs/part/show.pug': 'p= T\n',
+				'__assets/_libs/part/wrap.pug': 'include /part/show.pug\n',
+				'__assets/htdocs/sibling.pug': body(
+					'include /part/set.pug\ninclude /part/show.pug\n',
+				),
+				'__assets/htdocs/nested.pug': body(
+					'include /part/set.pug\ninclude /part/wrap.pug\n',
+				),
+				'__assets/htdocs/early.pug': body('p= T\ninclude /part/set.pug\np= T\n'),
+				'__assets/htdocs/maybe.pug': `- var k = false\n${body('if k\n  include /part/set.pug\np= T\n')}`,
+				'__assets/htdocs/inside.pug': body('div\n  include /part/set.pug\np= T\n'),
+				'__assets/htdocs/redeclared.pug': `- var T = 'a'\n${body('p= T\ninclude /part/set.pug\np= T\n')}`,
+				'__assets/htdocs/looping.pug': body(
+					'each x in [1]\n  include /part/set.pug\n  p= T\n',
+				),
+				'__assets/htdocs/twice.pug': body("- var T = 'a'\np= T\n- var T = 'b'\np= T\n"),
+				'__assets/htdocs/later.pug': body("p= T\n- var T = 'b'\np= T\n"),
+				'__assets/htdocs/kept.pug': body("p= title\n- title = 'b'\np= title\n"),
+				'__assets/htdocs/changing.pug': `mixin m\n  p= T\n- var T = 'a'\n${body("+m\n- T = 'b'\n+m\n")}`,
+				'__assets/htdocs/counted.pug': body("each x in [1, 2]\n  p= T\n  - T = 'b'\n"),
+				'__assets/htdocs/chosen.pug': `- var k = false\n${body("if k\n  - T = 'b'\np= T\n")}`,
+			};
+
+			describe('a variable is what Pug has where it is read', () => {
+				let output: string;
+				beforeAll(() => {
+					({ output } = convertProject('variable-pages', VARIABLE_PAGES));
+				}, 60_000);
+
+				test.each<[string, Record<string, unknown>, string]>([
+					['sibling', {}, '<p>v</p>'],
+					['nested', {}, '<p>v</p>'],
+					['early', {}, '<p></p><p>v</p>'],
+					['early', { T: 'P' }, '<p>P</p><p>v</p>'],
+					['maybe', {}, '<p></p>'],
+					['maybe', { T: 'P' }, '<p>P</p>'],
+					['inside', {}, '<div></div><p>v</p>'],
+					['redeclared', {}, '<p>a</p><p>v</p>'],
+					['looping', {}, '<p>v</p>'],
+					['twice', {}, '<p>a</p><p>b</p>'],
+					['later', {}, '<p></p><p>b</p>'],
+					['later', { T: 'P' }, '<p>P</p><p>b</p>'],
+					['kept', { title: 'P' }, '<p>P</p><p>b</p>'],
+					['changing', {}, '<p>a</p><p>b</p>'],
+					['counted', { T: 'P' }, '<p>P</p><p>b</p>'],
+					['chosen', { T: 'P' }, '<p>P</p>'],
+				])('renders %s as Pug does with %o', (name, props, html) => {
+					expect(load(output, name)(props)).toBe(`<html><body>${html}</body></html>`);
+				});
+
+				test('passes the type check of the strictest configuration', () => {
+					expect(typeErrorsOf(output)).toBe('');
+				}, 120_000);
+			});
+
 			const IF_Q = `if k\n  ${Q}`;
 			const outOfIf = (name: string) =>
 				`${name} is declared inside an if, a case or a tag and read outside of it`;
