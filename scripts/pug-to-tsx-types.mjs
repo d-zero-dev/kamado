@@ -1,7 +1,8 @@
 /**
- * The pure parts of `pug-to-tsx.mjs` that make its output pass the type check of
- * `@d-zero/tsconfig` (strictest): types for the JavaScript that Pug code is, and the
- * declarations of what the pages use and `@types/react` does not have.
+ * The pure parts of `pug-to-tsx.mjs`: what makes its output pass the type check of
+ * `@d-zero/tsconfig` (strictest), types for the JavaScript that Pug code is and the
+ * declarations of what the pages use and `@types/react` does not have, and the check that
+ * no variable of the output hides a component (`hiddenComponent`).
  *
  * The JavaScript is changed through its syntax tree (acorn): only the places that the tree
  * names get a type, so that the text of a string or a comment is never touched.
@@ -70,6 +71,15 @@ export function hiddenComponent(code) {
 		const names = new Set();
 		/** @param {ts.Node} node */
 		const collect = (node) => {
+			// A function or a class that the code declares, but not those of the module, which
+			// are the components.
+			if (
+				(ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) &&
+				node.name &&
+				node.parent !== file
+			) {
+				names.add(node.name.text);
+			}
 			if (ts.isFunctionLike(node)) return;
 			if (
 				(ts.isVariableDeclaration(node) || ts.isBindingElement(node)) &&
@@ -295,6 +305,14 @@ function typeEdits(code, tree) {
 			for (const d of node.declarations) {
 				if (d.id.type === 'Identifier' && d.init?.type === 'ObjectExpression') {
 					insert(d.id.end, ': Record<string, any>');
+				}
+				// The element type of an empty list that only another name fills is not known.
+				if (
+					d.id.type === 'Identifier' &&
+					d.init?.type === 'ArrayExpression' &&
+					d.init.elements.length === 0
+				) {
+					insert(d.id.end, ': any[]');
 				}
 			}
 		}

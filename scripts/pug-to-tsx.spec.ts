@@ -432,13 +432,17 @@ describe.skipIf(!available && !process.env.CI)(
 				'{"b"}',
 				'</pre>',
 			]);
+			// Behavior change: the lines of a textarea are one string, as the runtime takes one child
 			expect(block(/<textarea>/, '</textarea>')).toEqual([
-				'<textarea>',
-				'{"x"}',
-				'{"\\n"}',
-				'{"  y"}',
-				'</textarea>',
+				'<textarea>{html("x\\n  y")}</textarea>',
 			]);
+			// expect(block(/<textarea>/, '</textarea>')).toEqual([ // previous
+			// 	'<textarea>', // previous
+			// 	'{"x"}', // previous
+			// 	'{"\\n"}', // previous
+			// 	'{"  y"}', // previous
+			// 	'</textarea>', // previous
+			// ]); // previous
 			// A tag inside of a pre is still inside of it.
 			expect(block(/<code>/, '</code>')).toEqual([
 				'<code>',
@@ -867,68 +871,30 @@ block content
 		}, 60_000);
 
 		test('does not write a file that imports one which a second conversion did not', () => {
-			const project = path.join(root, 'pre-importer');
-			const output = path.join(root, 'pre-importer-out');
-			const files: Record<string, string> = {
+			const { status, said } = failedRun('pre-importer', {
 				'__assets/htdocs/index.pug': 'html\n\tbody\n\t\tinclude /component/outer.pug\n',
 				'__assets/htdocs/caller.pug':
 					'include /mixin/q.pug\nhtml\n\tbody\n\t\tpre\n\t\t\t+foo\n',
 				'__assets/_libs/component/outer.pug': 'include /mixin/q.pug\ndiv\n\t+foo\n',
 				'__assets/_libs/mixin/q.pug': 'mixin foo\n\ti a\nmixin foo-pre\n\tb b\n',
-				'package.json': '{}',
-			};
-			for (const [file, text] of Object.entries(files)) {
-				mkdirSync(path.dirname(path.join(project, file)), { recursive: true });
-				writeFileSync(path.join(project, file), text);
-			}
-			symlinkSync(path.join(repo, 'node_modules'), path.join(project, 'node_modules'));
-			let status = 0;
-			let stdout = '';
-			try {
-				execFileSync(
-					process.execPath,
-					[path.join(repo, 'scripts', 'pug-to-tsx.mjs'), project, output],
-					{ encoding: 'utf8', stdio: 'pipe' },
-				);
-			} catch (error) {
-				status = (error as { status: number }).status;
-				stdout = String((error as { stdout?: string }).stdout);
-			}
+			});
 			expect(status).toBe(1);
 			// The one that imports it, and the one that imports that one.
 			for (const file of ['_libs/component/outer', 'htdocs/index', 'htdocs/caller']) {
-				expect(stdout).toContain(`not converted: __assets/${file}.pug: the mixin foo`);
-				expect(existsSync(path.join(output, `__assets/${file}.tsx`))).toBe(false);
+				expect(said).toContain(`not converted: __assets/${file}.pug: the mixin foo`);
+				expect(existsSync(path.join(root, `pre-importer-out/__assets/${file}.tsx`))).toBe(
+					false,
+				);
 			}
 		}, 60_000);
 
 		test('does not write a file for an include from outside of the output', () => {
-			const project = path.join(root, 'outside', 'project');
-			const output = path.join(root, 'outside', 'out');
-			const files: Record<string, string> = {
+			const { status, said } = failedRun('outside/project', {
 				'__assets/htdocs/index.pug': 'html\n\tbody\n\t\tinclude ../../../away.pug\n',
 				'../away.pug': 'p away\n',
-				'package.json': '{}',
-			};
-			for (const [file, text] of Object.entries(files)) {
-				mkdirSync(path.dirname(path.join(project, file)), { recursive: true });
-				writeFileSync(path.join(project, file), text);
-			}
-			symlinkSync(path.join(repo, 'node_modules'), path.join(project, 'node_modules'));
-			let status = 0;
-			let stdout = '';
-			try {
-				execFileSync(
-					process.execPath,
-					[path.join(repo, 'scripts', 'pug-to-tsx.mjs'), project, output],
-					{ encoding: 'utf8', stdio: 'pipe' },
-				);
-			} catch (error) {
-				status = (error as { status: number }).status;
-				stdout = String((error as { stdout?: string }).stdout);
-			}
+			});
 			expect(status).toBe(1);
-			expect(stdout).toContain('is converted to a file outside of the output');
+			expect(said).toContain('is converted to a file outside of the output');
 			expect(existsSync(path.join(root, 'outside', 'away.tsx'))).toBe(false);
 		}, 60_000);
 
@@ -2477,7 +2443,9 @@ html
 			// A converted page as a function of its props, rendered by the runtime of kamado.
 			// The classic JSX transform of esbuild stands in for the compiler of the build: what
 			// is compared is what the converted code evaluates to, against what Pug 3.0.3 wrote
-			// for the same template and locals (Pug is not a dependency of this repository).
+			// for the same template and locals (Pug is not a dependency of this repository). That
+			// transform runs the children of `<html static>` before it, so the page says that it is
+			// static by its meta, as a page without an `<html>` does.
 			const load = (output: string, page: string) => {
 				const shim = path.join(root, 'jsx-shim.js');
 				writeFileSync(
@@ -2489,8 +2457,16 @@ export const _h = (type, props, ...children) =>
 `,
 				);
 				const outfile = path.join(output, `${page.replaceAll('/', '-')}.cjs`);
+				const source = path.join(output, '__assets/htdocs', `${page}.tsx`);
 				buildSync({
-					entryPoints: [path.join(output, '__assets/htdocs', `${page}.tsx`)],
+					stdin: {
+						contents: `import * as page from ${JSON.stringify(source)};
+import { render } from ${JSON.stringify(path.join(dist, 'runtime.js'))};
+export default (props) =>
+	render(page.default, { ...props, meta: { ...page.meta, ...props.meta, kdStatic: true } });
+`,
+						resolveDir: output,
+					},
 					bundle: true,
 					format: 'cjs',
 					platform: 'node',
@@ -2503,11 +2479,14 @@ export const _h = (type, props, ...children) =>
 					logLevel: 'silent',
 				});
 				const module = createRequire(import.meta.url)(outfile) as {
-					default: (props: Record<string, unknown>) => unknown;
+					default: (props: Record<string, unknown>) => string;
 				};
 				return (props: Record<string, unknown> = {}) =>
-					String(module.default(props))
+					module
+						.default(props)
 						.replace(/^<!DOCTYPE html>/i, '')
+						// The runtime writes the head that a page leaves out.
+						.replace('<head></head>', '')
 						// The runtime writes this between two texts that are next to each other.
 						.replaceAll('<!-- -->', '');
 			};
@@ -2794,9 +2773,7 @@ html
 				});
 
 				test('renders the mixin that a layout includes in its head', () => {
-					expect(load(output, 'head')()).toBe(
-						'<html><head></head><body><p>a</p></body></html>',
-					);
+					expect(load(output, 'head')()).toBe('<html><body><p>a</p></body></html>');
 				});
 
 				test('imports the component of the layout and its mixins in one statement', () => {
@@ -3395,6 +3372,7 @@ html
 			});
 
 			const VARIABLE_PAGES: Record<string, string> = {
+				'__assets/htdocs/overif.pug': `- var q = 0\nhtml\n  body\n    if k\n      - var q = 1\n      p= q\n    p= q\n`,
 				'__assets/_libs/part/set.pug': "- var T = 'v'\n",
 				'__assets/_libs/part/show.pug': 'p= T\n',
 				'__assets/_libs/part/wrap.pug': 'include /part/show.pug\n',
@@ -3455,12 +3433,241 @@ html
 					['kept', { title: 'P' }, '<p>P</p><p>b</p>'],
 					['changing', {}, '<p>a</p><p>b</p>'],
 					['counted', { T: 'P' }, '<p>P</p><p>b</p>'],
+					['overif', { k: true }, '<p>1</p><p>1</p>'],
+					['overif', {}, '<p>0</p>'],
 					['chosen', { T: 'P' }, '<p>P</p>'],
 					['assigning', {}, '<p>a</p>'],
 					['untouched', {}, '<p>u</p>'],
 					['overwritten', {}, '<p>second</p>'],
 					['boxed', {}, '<div></div><p>v</p>'],
 					['assigned', {}, '<p></p><p>b</p>'],
+				])('renders %s as Pug does with %o', (name, props, html) => {
+					expect(load(output, name)(props)).toBe(`<html><body>${html}</body></html>`);
+				});
+
+				test('passes the type check of the strictest configuration', () => {
+					expect(typeErrorsOf(output)).toBe('');
+				}, 120_000);
+			});
+
+			// The variables at the top of a file of mixins, which are constants of its module
+			// unless the template changes them.
+			const CONSTANT_PAGES: Record<string, string> = {
+				'__assets/_libs/mixin/twice.pug': `- var n = 1\n- n = 2\nmixin twice\n  p= n\n`,
+				'__assets/_libs/mixin/body.pug': `- var m = 1\np= m\n- m = 2\nmixin after\n  p= m\n`,
+				'__assets/_libs/mixin/count.pug': `- var c = 3\n`,
+				'__assets/_libs/mixin/nested.pug': `include /mixin/count.pug\nmixin nested\n  p= c\n`,
+				'__assets/_libs/mixin/table.pug': `- const TABLE = { a: 1 }\n- const KEYS = Object.keys(TABLE).join()\nmixin table\n  p= KEYS + TABLE.a\n`,
+				'__assets/_libs/mixin/one.pug': `- var s = 1\nmixin one\n  p= s\n`,
+				'__assets/_libs/mixin/other.pug': `- var s = 1\nmixin other\n  b= s\n`,
+				'__assets/_libs/mixin/given.pug': `mixin given(o)\n  - o.push(1)\n  p= o.length\n`,
+				'__assets/_libs/mixin/sorted.pug': `mixin sorted\n  p= list.sort().join()\n`,
+				'__assets/htdocs/twice.pug': `include /mixin/twice.pug\n${body('+twice\n')}`,
+				'__assets/htdocs/after.pug': body(`include /mixin/body.pug\n+after\n`),
+				'__assets/htdocs/nested.pug': `include /mixin/nested.pug\n${body('+nested\n')}`,
+				'__assets/htdocs/table.pug': `include /mixin/table.pug\n${body('each k in Object.keys(TABLE)\n  b= k\n+table\n')}`,
+				'__assets/htdocs/same.pug': `include /mixin/one.pug\ninclude /mixin/other.pug\n${body('+one\n+other\n')}`,
+				'__assets/htdocs/before.pug': `- var s = 5\ninclude /mixin/one.pug\n${body('p= s\n+one\n')}`,
+				'__assets/htdocs/given.pug': `include /mixin/given.pug\n${body('+given([1])\n+given([])\n')}`,
+				'__assets/htdocs/adding.pug': `mixin add(x)\n  - list.push(x)\n${body("- var list = []\np= list.length\n+add('a')\np= list.length\n")}`,
+				'__assets/_libs/part/empty.pug': `- var list = []\n`,
+				'__assets/htdocs/filling.pug': `mixin add(x)\n  - list.push(x)\n${body("include /part/empty.pug\n+add('a')\np= list.length\n")}`,
+				'__assets/htdocs/sorted.pug': `include /mixin/sorted.pug\n${body('- var list = [2, 1]\n+sorted\n')}`,
+			};
+
+			describe('the variables of a file of mixins', () => {
+				let output: string;
+				beforeAll(() => {
+					({ output } = convertProject('constant-pages', CONSTANT_PAGES));
+				}, 60_000);
+
+				test.each([
+					['twice', {}, '<p>2</p>'],
+					['after', {}, '<p>1</p><p>2</p>'],
+					['nested', {}, '<p>3</p>'],
+					['table', {}, '<b>a</b><p>a1</p>'],
+					['same', {}, '<p>1</p><b>1</b>'],
+					['before', {}, '<p>1</p><p>1</p>'],
+					['given', {}, '<p>2</p><p>1</p>'],
+					['adding', {}, '<p>0</p><p>1</p>'],
+					['filling', {}, '<p>1</p>'],
+					['sorted', {}, '<p>1,2</p>'],
+				])('renders %s as Pug does with %o', (name, props, html) => {
+					expect(load(output, name)(props)).toBe(`<html><body>${html}</body></html>`);
+				});
+
+				test('passes the type check of the strictest configuration', () => {
+					expect(typeErrorsOf(output)).toBe('');
+				}, 120_000);
+			});
+
+			const FIDELITY_PAGES: Record<string, string> = {
+				'__assets/_libs/part/put.pug': `- var T = 'v'\n`,
+				'__assets/_libs/part/give.pug': `- t = 'b'\n`,
+				'__assets/_libs/part/who.pug': `p= site\n`,
+				'__assets/_libs/part/meta.pug': `p= meta\n`,
+				'__assets/_libs/part/count.pug': `- var n = 0\np= n++\np= n\n`,
+				'__assets/_libs/part/alias.pug': `- var o = []\n- var b = o\n- b.push('x')\np= b.length\n`,
+				'__assets/_libs/layouts/reads.pug': `mixin g\n  p= t\nhtml\n  body\n    block content\n`,
+				'__assets/_libs/layouts/held.pug': `- var T = 'lit'\nhtml\n  body\n    block content\n`,
+				'__assets/_libs/layouts/quiet.pug': `block vars\n  //- none\nhtml\n  body\n    block content\n`,
+				'__assets/htdocs/commented.pug': body(
+					`script\n  //- note\n  | run();\nscript\n  // init\n  | go();\n`,
+				),
+				'__assets/htdocs/note.pug': body(`textarea\n  //- note\n  | t\n`),
+				'__assets/htdocs/parted.pug': body(
+					`script\n  | // a\n  //- note\n  | b();\ntextarea\n  | a\n  //-\n    note\n  | b\nif k\n  p a\n//- note\nelse\n  p b\n`,
+				),
+				// The content of an element that is read as text.
+				'__assets/_libs/mixin/text.pug': `mixin run(v)\n  | var q = "#{v}";\nmixin wrap\n  script\n    block\nmixin hand\n  +wrap\n    block\nmixin field\n  textarea\n    block\n`,
+				'__assets/_libs/mixin/passing.pug': `mixin show\n  p= current\nmixin nav(id)\n  - current = id\n  +show\n`,
+				'__assets/_libs/part/run.pug': `| a = "1";\n| b = '2';\n`,
+				'__assets/_libs/layouts/styled.pug': `html\n  body\n    style\n      block css\n    block content\n`,
+				'__assets/htdocs/scripted.pug': body(
+					`include /mixin/text.pug\nscript\n  +run("it's")\nscript\n  include /part/run.pug\n+wrap\n  | x = "1";\n+hand\n  | y = '2';\n`,
+				),
+				'__assets/htdocs/titled.pug': body(
+					`- var v = '<a>'\ntitle #{v} | Site\ntitle.\n  a\n  b\ntitle\n  if k\n    | A\n  else\n    | B\ntitle!= v\n`,
+				),
+				'__assets/htdocs/fields.pug': body(
+					`include /mixin/text.pug\n- var v = '<a>'\ntextarea\n  | a\n  | #{v}\n  if v\n    | c\n+field\n  | a\n  | b\n`,
+				),
+				'__assets/htdocs/tagname.pug': body(
+					`#{'script'}= "'"\n#{'style'}.\n  a > b {}\n`,
+				),
+				'__assets/htdocs/slotted.pug': `extends /layouts/styled.pug\nblock css\n  | a > b { content: "x" }\nblock content\n  p c\n`,
+				'__assets/htdocs/marked.pug': body(
+					`- var v = "'"\n| <script>\n| var a = "1";\n= v\n| </script>\n`,
+				),
+				'__assets/htdocs/tagged.pug': body(
+					`script(type='text/x-template')\n  p it's\n    b= v\n`,
+				),
+				'__assets/htdocs/styled.pug': body(
+					`- var v = 'red'\np(style={ color: v, margin: 0 })\np(style='color:' + v)\np(style=null)\np(style=false)\np(style=k && { color: v })\n`,
+				),
+				'__assets/htdocs/shown.pug': body(
+					`p= true\np= [1, 2]\np= !k\np= k && 'x'\np= k === 1 && 'x'\np= k ? [1, 2] : 'none'\np= [1, 2].map((n) => n * 2)\np #{'a b'.split(' ')}\n`,
+				),
+				'__assets/htdocs/unclassed.pug': body(`p(class='')\np(class='' id='a')\n`),
+				'__assets/htdocs/between.pug': body(
+					`mixin w\n  block\n+w\n  p= x\n- var x = 'b'\np= x\n`,
+				),
+				'__assets/htdocs/passed.pug': body(
+					`include /mixin/passing.pug\n+nav('a')\n+nav('b')\n`,
+				),
+				'__assets/htdocs/named.pug': body(
+					`mixin box(site)\n  include /part/who.pug\n+box('mine')\n`,
+				),
+				'__assets/htdocs/deeper.pug': body(
+					`mixin box(page)\n  mixin inner\n    p= page\n  +inner\n+box('mine')\n`,
+				),
+				'__assets/htdocs/ofmeta.pug': body(`- var meta = 'm'\ninclude /part/meta.pug\n`),
+				'__assets/htdocs/again.pug': body(
+					`mixin m\n  - var x = 'a'\n  p= x\n  - var x = 'b'\n  p= x\n+m\n`,
+				),
+				'__assets/htdocs/before.pug': body(
+					`mixin m\n  p= x\n  - var x = 'b'\n  p= x\n+m\n`,
+				),
+				'__assets/htdocs/noinit.pug': body(`p= title\n- var title\n`),
+				'__assets/htdocs/otherwise.pug': body(
+					`- var o = 'o'\neach x in list\n  p= x\nelse\n  - var o = 'e'\n  p= o\np= o\n`,
+				),
+				'__assets/htdocs/spaces.pug': body(`- var a = 'x'\np #{a} #{a}\np a #{a} b\n`),
+				'__assets/htdocs/listed.pug': body(
+					`- var v = 'red'\np(class=['x', 'y'])\np(class={ a: true, b: false })\np(class=['x', v])\n`,
+				),
+				'__assets/htdocs/jsondata.pug': body(`div(data-j={ a: 1 })\n`),
+				'__assets/htdocs/filled.pug': body(
+					`- var v = 'a<b'\ntextarea!= v\ntextarea= v\n`,
+				),
+				'__assets/htdocs/boxed.pug': body(
+					`mixin box\n  div\n    block\n- var T = 'a'\n+box\n  include /part/put.pug\np= T\n`,
+				),
+				'__assets/htdocs/looped.pug': body(
+					`- var t = 'a'\neach x in [1]\n  include /part/give.pug\np= t\n`,
+				),
+				'__assets/htdocs/shadow.pug': body(
+					`mixin m(T)\n  include /part/put.pug\n  p= T\n+m('a')\n`,
+				),
+				'__assets/htdocs/counting.pug': body(`include /part/count.pug\n`),
+				'__assets/htdocs/aliasing.pug': body(`include /part/alias.pug\n`),
+				'__assets/htdocs/redone.pug': body(
+					`- var X = 'a'\nmixin m\n  p= X\n- [X] = ['b']\n+m\n`,
+				),
+				'__assets/htdocs/mapped.pug': body(
+					`- const L = ['a']\n- const K = L.map((x) => x)\nmixin m\n  p= K[0]\n+m\n`,
+				),
+				'__assets/htdocs/classed.pug': body(`mixin foo\n  p t\n+foo()(class='c')\n`),
+				'__assets/htdocs/fromlayout.pug': `extends /layouts/reads.pug\nblock content\n  - t = 'x'\n  +g\n`,
+				'__assets/htdocs/held.pug': `extends /layouts/held.pug\nblock content\n  p= T\n`,
+				'__assets/htdocs/quiet.pug': `extends /layouts/quiet.pug\nblock vars\n  - var t = 'p'\nblock content\n  p= t\n`,
+			};
+
+			describe('text, code and includes read as Pug reads them', () => {
+				let output: string;
+				beforeAll(() => {
+					({ output } = convertProject('fidelity-pages', FIDELITY_PAGES));
+				}, 60_000);
+
+				test.each<[string, Record<string, unknown>, string]>([
+					['commented', {}, `<script>run();</script><script><!-- init-->go();</script>`],
+					['note', {}, `<textarea>t</textarea>`],
+					['parted', {}, `<script>// a\nb();</script><textarea>a\nb</textarea><p>b</p>`],
+					[
+						'scripted',
+						{},
+						`<script>var q = "it's";</script><script>a = "1";\nb = '2';</script><script>x = "1";</script><script>y = '2';</script>`,
+					],
+					[
+						'titled',
+						{},
+						`<title>&lt;a&gt; | Site</title><title>a\nb</title><title>B</title><title><a></title>`,
+					],
+					['fields', {}, `<textarea>a\n&lt;a&gt;c</textarea><textarea>a\nb</textarea>`],
+					['tagname', {}, `<script>'</script><style>a > b {}</style>`],
+					['slotted', {}, `<style>a > b { content: "x" }</style><p>c</p>`],
+					['marked', {}, `<script>\nvar a = "1";'</script>`],
+					[
+						'tagged',
+						{ v: '"' },
+						`<script type="text/x-template"><p>it's<b>&quot;</b></p></script>`,
+					],
+					[
+						'styled',
+						{},
+						`<p style="color:red;margin:0;"></p><p style="color:red"></p><p></p><p></p><p></p>`,
+					],
+					[
+						'shown',
+						{},
+						`<p>true</p><p>1,2</p><p>true</p><p></p><p>false</p><p>none</p><p>2,4</p><p>a,b</p>`,
+					],
+					['unclassed', {}, `<p></p><p id="a"></p>`],
+					['between', { x: 'P' }, `<p>P</p><p>b</p>`],
+					['passed', {}, `<p>a</p><p>b</p>`],
+					['named', {}, `<p>mine</p>`],
+					['deeper', {}, `<p>mine</p>`],
+					['ofmeta', {}, `<p>m</p>`],
+					['again', {}, `<p>a</p><p>b</p>`],
+					['before', {}, `<p></p><p>b</p>`],
+					['noinit', { title: 'P' }, `<p>P</p>`],
+					['otherwise', { list: [1] }, `<p>1</p><p>o</p>`],
+					['otherwise', { list: [] }, `<p>e</p><p>o</p>`],
+					['spaces', {}, `<p>x x</p><p>a x b</p>`],
+					['listed', {}, `<p class="x y"></p><p class="a"></p><p class="x red"></p>`],
+					['jsondata', {}, `<div data-j="{&quot;a&quot;:1}"></div>`],
+					['filled', {}, `<textarea>a<b</textarea><textarea>a&lt;b</textarea>`],
+					['boxed', {}, `<div></div><p>a</p>`],
+					['looped', {}, `<p>b</p>`],
+					['shadow', {}, `<p>v</p>`],
+					['counting', {}, `<p>0</p><p>1</p>`],
+					['aliasing', {}, `<p>1</p>`],
+					['redone', {}, `<p>b</p>`],
+					['mapped', {}, `<p>a</p>`],
+					['classed', {}, `<p>t</p>`],
+					['fromlayout', {}, `<p>x</p>`],
+					['held', {}, `<p>lit</p>`],
+					['quiet', {}, `<p>p</p>`],
 				])('renders %s as Pug does with %o', (name, props, html) => {
 					expect(load(output, name)(props)).toBe(`<html><body>${html}</body></html>`);
 				});
@@ -3497,11 +3704,6 @@ html
 
 			test.each<[string, Record<string, string>, string]>([
 				['q += after an if', page(body(`${IF_Q}- q += 1\np x\n`)), outOfIf('q')],
-				[
-					'a var of an if over an outer one',
-					page('- var q = 0\n' + body(`${IF_Q}  p= q\np= q\n`)),
-					outOfIf('q'),
-				],
 				[
 					'a declaration that reads',
 					page(body(`${IF_Q}- var r = q\np= r\n`)),
@@ -3753,6 +3955,301 @@ html
 						'__assets/_libs/part/w.pug': '- var w = 1\n',
 					}),
 					'w is declared by an included file',
+				],
+				[
+					'a script has something else in it',
+					page(body(`script\n  - var q = 'q'\n  | q;\n`)),
+					`has something else in it`,
+				],
+				[
+					'a script has a tag with an attribute',
+					page(body(`script(type='text/x-template')\n  p(class='a') b\n`)),
+					`has something else in it`,
+				],
+				[
+					'a mixin that a script calls writes a tag with an attribute',
+					page(body(`include /mixin/m.pug\nscript\n  +g\n`), {
+						'__assets/_libs/mixin/m.pug': `mixin g\n  p(class='a') b\n`,
+					}),
+					`has something else in it`,
+				],
+				[
+					'a mixin of the layout writes a variable that a block reads',
+					ofLayout(`mixin g\n  - x = 'set'\n${SLOT}`, `block content\n  +g\n  p= x\n`),
+					'the mixin g changes x, which is outside of it and is read again',
+				],
+				[
+					'a mixin of an included file writes a variable that the page reads',
+					page(`- var n = 0\ninclude /mixin/m.pug\n${body('+g\np= n\n')}`, {
+						'__assets/_libs/mixin/m.pug': `mixin g\n  - n++\n`,
+					}),
+					'the mixin g changes n, which is outside of it and is read again',
+				],
+				[
+					'a file of mixins changes a list that a mixin of it reads',
+					page(`include /mixin/k.pug\n${body(`+show\n`)}`, {
+						'__assets/_libs/mixin/k.pug': `- const n = ['a']\n- n.push('b')\nmixin show\n  p= n\n`,
+					}),
+					'reads n, which an included file declares or changes and the component cannot get',
+				],
+				[
+					'a file of mixins sets a variable that a mixin of it reads to a value of the page',
+					page(`include /mixin/k.pug\n${body(`+show\n`)}`, {
+						'__assets/_libs/mixin/k.pug': `- var n = 1\n- n = title\nmixin show\n  p= n\n`,
+					}),
+					'reads n, which an included file declares or changes and the component cannot get',
+				],
+				[
+					'a file of mixins sets a variable that a mixin of it reads in a condition',
+					page(`include /mixin/k.pug\n${body(`+show\n`)}`, {
+						'__assets/_libs/mixin/k.pug': `- var n = 1\nif title\n  - n = 2\nmixin show\n  p= n\n`,
+					}),
+					'reads n, which an included file declares or changes and the component cannot get',
+				],
+				[
+					'a constant of a file of mixins comes from a list that changes',
+					page(`include /mixin/k.pug\n${body(`+show\n`)}`, {
+						'__assets/_libs/mixin/k.pug': `- const L = ['a']\n- L.push('b')\n- const n = L.concat('c')\nmixin show\n  p= n\n`,
+					}),
+					'reads n, which an included file declares or changes and the component cannot get',
+				],
+				[
+					'a page changes a list that a mixin of an included file reads',
+					page(`include /mixin/k.pug\n${body(`- n.push('b')\n+show\n`)}`, {
+						'__assets/_libs/mixin/k.pug': `- const n = ['a']\nmixin show\n  p= n\n`,
+					}),
+					'reads n, which __assets/htdocs/index.pug changes after __assets/_libs/mixin/k.pug declares it',
+				],
+				[
+					'a page changes such a list under another name',
+					page(`include /mixin/k.pug\n${body(`- var b = n\n- b.push('b')\n+show\n`)}`, {
+						'__assets/_libs/mixin/k.pug': `- const n = ['a']\nmixin show\n  p= n\n`,
+					}),
+					'reads n, which __assets/htdocs/index.pug changes after __assets/_libs/mixin/k.pug declares it',
+				],
+				[
+					'a page assigns to a variable that a mixin of an included file reads',
+					page(`include /mixin/k.pug\n${body(`- n = 2\n+show\n`)}`, {
+						'__assets/_libs/mixin/k.pug': `- var n = 1\nmixin show\n  p= n\n`,
+					}),
+					'reads n, which __assets/htdocs/index.pug changes after __assets/_libs/mixin/k.pug declares it',
+				],
+				[
+					'a page assigns to a variable that a function of a file of mixins reads',
+					page(`include /mixin/k.pug\n${body('- n = 2\n+show\n')}`, {
+						'__assets/_libs/mixin/k.pug': `- var n = 1\n- function get() { return n }\nmixin show\n  p= get()\n`,
+					}),
+					'reads n, which __assets/htdocs/index.pug changes after __assets/_libs/mixin/k.pug declares it',
+				],
+				[
+					'two files of mixins declare a variable with another value',
+					page(`include /mixin/k.pug\ninclude /mixin/j.pug\n${body('+show\n')}`, {
+						'__assets/_libs/mixin/k.pug': `- var n = 1\nmixin show\n  p= n\n`,
+						'__assets/_libs/mixin/j.pug': `- var n = 2\nmixin other\n  p x\n`,
+					}),
+					'reads n, which __assets/_libs/mixin/j.pug changes after __assets/_libs/mixin/k.pug declares it',
+				],
+				[
+					'a file changes a variable that a mixin of a file that it includes reads',
+					page(`include /mixin/k.pug\n${body('+show\n')}`, {
+						'__assets/_libs/mixin/k.pug': `include /mixin/j.pug\n- n = 2\n`,
+						'__assets/_libs/mixin/j.pug': `- var n = 1\nmixin show\n  p= n\n`,
+					}),
+					'reads n, which __assets/_libs/mixin/k.pug changes after __assets/_libs/mixin/j.pug declares it',
+				],
+				[
+					'a line of code reads a list that a mixin adds to',
+					page(
+						`mixin add(x)\n  - list.push(x)\n${body("- var list = []\n+add('a')\n- var n = list.length\np= n\n")}`,
+					),
+					'the mixin add changes list, which is outside of it and is read again',
+				],
+				[
+					'a mixin adds to a list in the block of another one that reads it',
+					page(
+						`mixin add(x)\n  - list.push(x)\nmixin box\n  p= list.length\n  block\n${body("- var list = []\n+box\n  +add('a')\n")}`,
+					),
+					'the mixin add changes list, which is outside of it and is read again',
+				],
+				[
+					'a mixin adds to a list at the top of its file',
+					page(`include /mixin/k.pug\n${body('+add\n')}`, {
+						'__assets/_libs/mixin/k.pug': `- const n = []\nmixin add\n  - n.push(1)\n  p= n.length\n`,
+					}),
+					'reads n, which a mixin of __assets/_libs/mixin/k.pug changes after',
+				],
+				[
+					'a mixin counts its calls',
+					page(`mixin g\n  - n++\n  p= n\n- var n = 0\n${body('+g\n+g\n')}`),
+					'the mixin g changes n, which is outside of it and is read again',
+				],
+				[
+					'a mixin writes a variable that another one reads',
+					page(`mixin g\n  - n = 1\nmixin h\n  p= n\n${body('+g\n+h\n')}`),
+					'the mixin g changes n, which is outside of it and is read again',
+				],
+				[
+					'two blocks read a variable before they declare it, in another order than the layout has',
+					ofLayout(
+						`html\n  body\n    block side\n    block content\n`,
+						`block content\n  p= x\n  - var x = 'b'\nblock side\n  p= x\n  - var x = 'a'\n`,
+					),
+					'in another block',
+				],
+				[
+					'the layout reads what a value of a block assigns',
+					ofLayout(IN_BODY('p= t\n'), `block content\n  p= t = 'x'\n`),
+					readsBlock('t'),
+				],
+				[
+					'a mixin reads a variable that is named props',
+					page(body(`mixin g\n  p= props\n+g\n`)),
+					`rename props`,
+				],
+				[
+					'a page reads a variable that is named html',
+					page(body(`p= html\np\n  | a\n  != 'b'\n`)),
+					`rename html`,
+				],
+				[
+					'a line of code has a block under it',
+					page(body(`- var a = 1\n  p inside\n`)),
+					`has a block under it`,
+				],
+				[
+					'an include has a block under it',
+					page(body(`include /part/a.pug\n  p inside\n`), {
+						'__assets/_libs/part/a.pug': `p a\n`,
+					}),
+					`has a block under it`,
+				],
+				[
+					'a function changes a list of an included file',
+					page(body(`include /part/v.pug\np= list.length\n`), {
+						'__assets/_libs/part/v.pug': `- var list = []\n- function add(l) { l.push('a') }\n- add(list)\n`,
+					}),
+					`list is declared by an included file`,
+				],
+				[
+					'another name changes a list of an included file',
+					page(body(`include /part/v.pug\np= a.length\n`), {
+						'__assets/_libs/part/v.pug': `- var a = []\n- var b = a\n- b.push('x')\n`,
+					}),
+					`a is declared by an included file`,
+				],
+				[
+					'a statement of an included file declares a variable',
+					page(body(`include /part/v.pug\np= y\n`), {
+						'__assets/_libs/part/v.pug': `- if (true) { var y = 'y' }\n`,
+					}),
+					`y is declared by an included file`,
+				],
+				[
+					'a mixin that an included file calls writes its variable',
+					page(body(`include /part/v.pug\np= n\n`), {
+						'__assets/_libs/part/v.pug': `mixin init\n  - n = 2\n- var n = 1\n+init\n`,
+					}),
+					`n is declared by an included file`,
+				],
+				[
+					'a loop reads a variable before the include that declares it',
+					page(body(`each x in [1, 2]\n  p= T\n  include /part/v.pug\n`), {
+						'__assets/_libs/part/v.pug': `- var T = 'v'\n`,
+					}),
+					`T is read in a loop before the include`,
+				],
+				[
+					'a variable is taken apart after it is read',
+					page(body(`p= a\n- var [a] = ['v']\n`)),
+					`a is declared after it is read`,
+				],
+				[
+					'a loop reads a variable of its own before declaring it',
+					page(body(`each x in [1, 2]\n  p= y\n  - var y = x\n`)),
+					`y is declared after it is read`,
+				],
+				[
+					'a mixin reads a name that its loop binds',
+					page(body(`mixin m(v)\n  each v in [v + '1']\n    p= v\n+m('a')\n`)),
+					`reads the name that it binds`,
+				],
+				[
+					'a mixin that is called with attributes reads them',
+					page(body(`mixin foo\n  p= attributes.class\n+foo()(class='c')\n`)),
+					`is called with attributes`,
+				],
+				[
+					'a variable takes the name of a helper',
+					page(body(`- var _eachOf = 1\np= _eachOf\n`)),
+					`rename _eachOf`,
+				],
+				[
+					'a variable is named props',
+					page(body(`- var props = 1\np= props\n`)),
+					`rename props`,
+				],
+				[
+					'a variable takes the name of a component',
+					page(body(`- const Item = 1\nmixin item\n  p i\n+item\np= Item\n`)),
+					`Item`,
+				],
+				[
+					'a function takes the name of a component',
+					page(
+						body(`- function Box() { return 'fn' }\ninclude /part/box.pug\np= Box()\n`),
+						{
+							'__assets/_libs/part/box.pug': `p b\n`,
+						},
+					),
+					`takes the name of a component`,
+				],
+				[
+					'a tag has a capital letter',
+					page(body(`Script x\n`)),
+					`starts with a capital letter`,
+				],
+				[
+					'a block reads a variable that the layout computes',
+					page(`extends /layouts/base.pug\nblock content\n  p= T\n`, {
+						'__assets/_libs/layouts/base.pug': `- var T = k\nhtml\n  body\n    block content\n`,
+					}),
+					`T is declared by the layout`,
+				],
+				[
+					'a default block of the layout declares what is read outside of it',
+					page(`extends /layouts/base.pug\nblock content\n  p c\n`, {
+						'__assets/_libs/layouts/base.pug': `html\n  body\n    block content\n      - var d = 'd'\n    p= d\n`,
+					}),
+					`a default block`,
+				],
+				[
+					'a block reads what another block of the page declares',
+					page(`extends /layouts/base.pug\nblock a\n  - var t = 'x'\nblock b\n  p= t\n`, {
+						'__assets/_libs/layouts/base.pug': `html\n  body\n    block b\n    block a\n`,
+					}),
+					`in another block`,
+				],
+				[
+					'block vars has a statement',
+					page(
+						`extends /layouts/base.pug\nblock vars\n  - title = 'p'\nblock content\n  p= title\n`,
+						{
+							'__assets/_libs/layouts/base.pug': `block vars\nhtml\n  body\n    block content\n`,
+						},
+					),
+					`has code other than declarations`,
+				],
+				[
+					'block vars of the layout has a statement',
+					page(`extends /layouts/base.pug\nblock content\n  p= list\n`, {
+						'__assets/_libs/layouts/base.pug': `block vars\n  - var list = []\n  - list.push('a')\nhtml\n  body\n    block content\n`,
+					}),
+					`has code other than declarations`,
+				],
+				[
+					'a comma expression is written',
+					page(body(`script !{'a', 'b'}\n`)),
+					`a comma expression is written`,
 				],
 				[
 					'a variable that an included file computes is read after it',
