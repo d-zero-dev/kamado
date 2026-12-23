@@ -308,6 +308,8 @@ yarn build
 
 `include`したPug以外のファイルは、`html()`で出力する。
 
+`script`・`style`の中の`=`と`#{…}`は、Pugと同じくエスケープした値を、`!=`と`!{…}`はそのままの値を、1つの文字列にして`dangerouslySetInnerHTML`に渡す（値がなければ空）。
+
 - データのディレクトリの直下にある`.html`・`.htm`・`.txt`は、`props.data`の値を参照する。サブディレクトリのファイルとほかの拡張子のファイルは`props.data`のキーにならないので（`docs/v3/RFC.md` §3.2）、次の項目以降のとおりに扱う。
 - `--include-comment=<root>`（プロジェクトからの相対パス。プロジェクト自体は`.`）を付けると、`<root>`の下のファイルは`<!-- @include(/<rootからのパス>) -->`になり、`root`が同じ`includeComment`（`html.includes`）がビルドのたびに読み込む。設定の`root`は設定ファイルのあるディレクトリが基準なので、設定ファイルがプロジェクトの直下にないときは、同じディレクトリをプロジェクトからのパスで書く。`props.data`を参照するファイルは、`<root>`の下にあっても`@include`にならない。`html.overrides`で`includes`を置き換えたページでは、この`@include`は展開されないか、そのエントリの`root`から読み込まれる（§2.1）。
 - `--include-comment`は1つだけ指定できる。`includeComment`を2つ設定しても、ビルドは最初の`root`だけを使う。ファイルが複数のディレクトリにあるときは、共通の親を`root`にする（`__assets/_libs`と`htdocs`なら`.`）。`root`の下のファイルは`@include`で読み込めるので、`root`は必要な範囲で最も下の共通の親にする。`/`で始まる`@include`をすでに書いているサイトでは、そのパスも新しい`root`に合わせて直す。
@@ -440,6 +442,7 @@ overrides: [
     - 呼び出す場所の`each`が宣言する名前。
     - 呼び出す側が同じ名前で宣言し直す定数。
   - `include`と`extends`で参照するファイルを変換できないときは、参照する側も同じ理由で`not converted:`になる。
+  - 出力先（`<out>`）の外に書くことになるファイル（`__assets`の2階層より外を`include`するなど）。
 
   `not converted:`とは別に、`include`の対象によっては`refused:`になる。条件は前述の一覧のとおり。
 
