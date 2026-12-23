@@ -49,7 +49,8 @@
  * under `_arg<n>` where a mixin that it calls reads the same name of the template
  * (`separatedParams`). What Pug writes for a list or an object in `class=` and `style=`, and
  * the escaped values of a text element, come from helpers that are written in the file that
- * needs them (`_classes()`, `_style()`, `_escape()`). What it cannot express it stops on (`while`, `&attributes`, a name read
+ * needs them (`_classes()`, `_style()`, `_escape()`), and so do an object in a `data-*`
+ * attribute (`_json()`) and an attribute that is not escaped (`href!=`, `_raw()`). What it cannot express it stops on (`while`, `&attributes`, a name read
  * outside of the `if` that declares it; MIGRATION.md 3.4 has the list): fix the source or
  * the output by hand. A file that refers to one that was not converted is not converted
  * either. It needs the pug packages of the project
@@ -91,6 +92,7 @@ import {
 	blockText,
 	booleanCondition,
 	isIdentifierUsed,
+	isNumberOrBoolean,
 	readNames,
 	jsxDeclarations,
 	literalKeys,
@@ -269,6 +271,51 @@ const STYLE = `function _style(value: any): string {
 	}
 	return '' + (value || '');
 }`;
+// What Pug writes in a `data-*` attribute for a value that may be an object: its JSON, an empty
+// attribute for `true`, and no attribute for `false`.
+const JSON_OF = `function _json(value: any): any {
+	const plain = typeof value?.toJSON === 'function' ? value.toJSON() : value;
+	if (typeof plain === 'boolean') return plain ? '' : undefined;
+	return plain && typeof plain === 'object' ? JSON.stringify(plain) : plain;
+}`;
+/**
+ * What a browser reads for the text of an attribute that Pug does not escape (`href!=`), for the
+ * runtime to escape again. An `&` before a name and `=` (`?a=1&b=2`) is no entity. What this
+ * cannot tell fails: a quote, which ends the attribute, an entity that is not in the list, and
+ * one without its `;`, which a browser reads by the name that it has.
+ *
+ * The converter runs it on a text, and writes it in each file that has such a value (`RAW`): it
+ * reads nothing of this module.
+ * @param value
+ */
+function _raw(value) {
+	if (typeof value !== 'string') return value;
+	const entities = new Map([
+		['amp', '&'],
+		['lt', '<'],
+		['gt', '>'],
+		['quot', '"'],
+		['apos', "'"],
+		['nbsp', '\u00A0'],
+		['copy', '\u00A9'],
+	]);
+	return value.replaceAll(/"|&(?:#\w*|[a-z][a-z\d]*)[;=]?/gi, (found) => {
+		if (/^&[^#].*=$/.test(found)) return found;
+		const [, dec, hex, name = ''] =
+			/^&(?:#(\d+)|#x([\da-f]+)|(\w+));$/i.exec(found) ?? [];
+		const code = Number.parseInt(dec ?? hex ?? '', dec ? 10 : 16);
+		// Others are control characters, half of a pair, or read as another character.
+		if ((code > 31 && code < 127) || (code > 159 && code < 0xd8_00)) {
+			return String.fromCodePoint(code);
+		}
+		const character = entities.get(name);
+		if (character === undefined) {
+			throw new Error(`${found} in an attribute that is not escaped (!=): ${value}`);
+		}
+		return character;
+	});
+}
+const RAW = _raw.toString().replace('(value)', '(value: any): any');
 // What the converter leaves to the reader, printed after the count of files.
 const warnings = new Set();
 // The warnings of the copies, which only a run that writes its output has made.
@@ -279,6 +326,7 @@ const refused = new Set();
 // The elements whose content the parser of the build reads as text: a comment in one is
 // not a comment, so an @include there is not expanded.
 const TEXT_ELEMENTS = new Set('script style title textarea xmp'.split(' '));
+const PRE = new Set(['pre']);
 // What is rendered where, to find an @include that reaches a text element through another
 // component. A unit is what a Pug file writes besides its mixins, one mixin of it, or the
 // content it gives to a `block` (of a layout, or of a mixin it calls). Which element that
@@ -330,11 +378,14 @@ function renderUnit(ctx, unit) {
  * @param unit the unit that includes the file
  * @param abs the file
  * @param why what follows the name of the file
+ * @returns the line
  */
 function refuse(unit, abs, why) {
 	const from = path.relative(srcRoot, unit.split('\0')[0]);
 	const name = path.relative(srcRoot, abs);
-	refused.add(`${from}: ${name} ${why(name)}`);
+	const line = `${from}: ${name} ${why(name)}`;
+	refused.add(line);
+	return line;
 }
 const readAsText = (name) =>
 	`is included in an element whose content is read as text (${[...TEXT_ELEMENTS].join(', ')}, or a tag whose name the build decides), where an @include is not expanded: copy it in with --copy=${name}`;
@@ -343,6 +394,7 @@ const blockSites = [];
 const blockSite = (ctx, name) => ({
 	unit: ctx.unit,
 	name,
+	pre: ctx.pre > 0,
 	text: ctx.text > 0,
 	asText: variantAt(ctx) === 'InText',
 });
@@ -487,15 +539,10 @@ const PAGE_PROPS = new Set([
 // Names of a parameter that a prop cannot have: the keys of `PageProps`, and what JSX takes
 // for itself.
 const RESERVED_PROPS = new Set([...PAGE_PROPS, 'children', 'key', 'ref']);
-// Names that the code of a component uses itself: a parameter that has one is renamed.
-const TAKEN_NAMES = new Set([
-	'props',
-	'html',
-	'_eachOf',
-	'_escape',
-	'_classes',
-	'_style',
-]);
+// The names that the code of a component uses itself, besides `html`, which only some import: a
+// parameter that has one is renamed, and a variable that has one would hide it.
+const OWN_NAMES =
+	/^(?:props|_eachOf|_escape|_classes|_style|_raw|_json|_data|_vars|_entries|_arg\d+)$/;
 // The names of the data files (without the extension) are variables in Pug and keys of `data`.
 const DATA_VARS = new Set(['data', 'blocks']);
 try {
@@ -587,7 +634,10 @@ function walkFree(node, scope, names) {
 		}
 		case 'VariableDeclaration': {
 			for (const d of node.declarations) for (const n of bindingNames(d.id)) scope.add(n);
-			for (const d of node.declarations) walkFree(d.init, scope, names);
+			for (const d of node.declarations) {
+				walkFree(d.id, scope, names);
+				walkFree(d.init, scope, names);
+			}
 			return;
 		}
 		case 'FunctionDeclaration':
@@ -596,6 +646,8 @@ function walkFree(node, scope, names) {
 			if (node.type === 'FunctionDeclaration' && node.id) scope.add(node.id.name);
 			const inner = new Set(scope);
 			for (const p of node.params) for (const n of bindingNames(p)) inner.add(n);
+			// The defaults of the parameters read names too.
+			for (const p of node.params) walkFree(p, inner, names);
 			walkFree(node.body, inner, names);
 			return;
 		}
@@ -627,9 +679,17 @@ function walkFree(node, scope, names) {
  * @param expr
  */
 function mapExpr(expr) {
+	return mapData(expr.replaceAll(/(?<![.\w$])block(?![\w$])/g, 'props.children'));
+}
+
+/**
+ * The part of `mapExpr` that the parameters of a mixin take too, one of which may be named
+ * `block`.
+ * @param expr
+ */
+function mapData(expr) {
 	return (
 		expr
-			.replaceAll(/(?<![.\w$])block(?![\w$])/g, 'props.children')
 			// `locals[...]` reads a data file by a name that is not an identifier.
 			.replaceAll(/(?<![.\w$])locals(?=\[)/g, 'props.data')
 			.replaceAll(/\bpkg\.production\./g, 'site.')
@@ -907,6 +967,16 @@ function newContext(file) {
 		chainCalls: [],
 		// Those of every mixin of another module (`assertSettled`).
 		importedCalls: [],
+		// The lines of `refused` that a mixin which nothing calls takes back (`calledParts`).
+		refusals: [],
+		// The names that the code written so far has given a value, or may have, and what its
+		// functions write: a declaration that reads one stays where it is (`staysInPlace`).
+		touched: new Set(),
+		writtenByCalls: new Set(),
+		// Whether something was written before.
+		started: false,
+		// Whether a declaration that is not at the head was left out (`readStatements`).
+		leftOut: false,
 		// The names of the `each` loops that hide a variable of the same name.
 		overLoop: new Set(),
 		// The mixins of other modules that the calls need exported (`exportNeeds`).
@@ -1009,8 +1079,13 @@ function importNamed(ctx, spec, name) {
  */
 function mixinParams(args, separate = new Set()) {
 	if (!args || !args.trim()) return [];
-	const source = `(${args}) => 0`;
+	const source = `(${mapData(args)}) => 0`;
 	const ast = acorn.parseExpressionAt(source, 0, { ecmaVersion: 'latest' });
+	if (ast.params.some((p) => bindingNames(p).includes('attributes'))) {
+		throw new Error(
+			'a mixin has a parameter named attributes, which Pug gives the attributes of the call: rename it',
+		);
+	}
 	return ast.params.map((p, i) => {
 		if (p.type === 'RestElement') {
 			if (p.argument.type !== 'Identifier') {
@@ -1318,6 +1393,16 @@ function renameReads(expression, alias, edits) {
 			}
 			return;
 		}
+		// `{ a = 1 }`: the name is that of the key too, and the default is read apart.
+		if (
+			node.type === 'Property' &&
+			node.shorthand &&
+			node.value.type === 'AssignmentPattern'
+		) {
+			visit(node.value.left, node, 'value');
+			visit(node.value.right, node.value, 'right');
+			return;
+		}
 		for (const [k, value] of Object.entries(node)) {
 			// A shorthand property is one name that the key and the value both point to.
 			if (node.type === 'Property' && node.shorthand && k === 'key') continue;
@@ -1413,7 +1498,7 @@ function declarationEntry(source, code) {
 function keptHoisted(ctx, rest) {
 	const entries = ctx.hoisted.map((h) => (typeof h === 'string' ? { code: h } : h));
 	// Nothing that could go: the parser is not run.
-	if (!entries.some((e) => e.names))
+	if (!ctx.leftOut && !entries.some((e) => e.names))
 		return { hoisted: entries.map((e) => e.code), reads: undefined };
 	const restReads = readNames(rest);
 	// Code the parser cannot read is kept as it is: nothing is left out.
@@ -1444,13 +1529,12 @@ function keptHoisted(ctx, rest) {
 	}
 	for (const entry of entries) {
 		if (entry.names && entry.sideEffects && !readByRest(entry)) {
-			warnings.add(
-				`${path.relative(srcRoot, ctx.file)}: nothing reads ${entry.names.join(', ')}, and its code may do something, so it is written: write it by hand`,
-			);
+			warnUnread(entry.names, ctx);
 		}
 	}
 	const kept = entries.filter((e) => !out.has(e));
-	if (out.size === 0) return { hoisted: kept.map((e) => e.code), reads: undefined };
+	if (out.size === 0 && !ctx.leftOut)
+		return { hoisted: kept.map((e) => e.code), reads: undefined };
 	// What the component still reads, for the names it takes from the props.
 	const all = new Set(restReads);
 	for (const e of kept) {
@@ -1507,6 +1591,35 @@ function readParams(declarations, text) {
 }
 
 /**
+ * Whether a function in the code has a parameter whose type is not known. That of a default
+ * which is a literal (`(a = 0) => a`) is.
+ * @param node
+ */
+function needsTypes(node) {
+	if (!node || typeof node !== 'object') return false;
+	if (Array.isArray(node)) return node.some((n) => needsTypes(n));
+	const isTyped = (p) =>
+		p.type === 'AssignmentPattern' &&
+		p.right.type === 'Literal' &&
+		p.right.value !== null;
+	if (/Function/.test(node.type) && node.params.some((p) => !isTyped(p))) return true;
+	return Object.values(node).some((value) => needsTypes(value));
+}
+
+/**
+ * The inside of an object pattern, with types for the functions in its defaults.
+ * @param text
+ */
+function typedPattern(text) {
+	const [head, tail] = ['const { ', ' } = 0;'];
+	const code = `${head}${text}${tail}`;
+	const program = acorn.parse(code, { ecmaVersion: 'latest' });
+	if (!needsTypes(program)) return text;
+	const typed = typedProgram(code, program);
+	return typed.slice(head.length, -tail.length);
+}
+
+/**
  * The code of one component: the function (the imports are written by the caller).
  * @param ctx
  * @param name
@@ -1535,9 +1648,10 @@ function componentText(ctx, name, body, exported, params) {
 			after: [],
 		});
 		// At the head of a statement, `{` is a block and `function` declares.
+		const typed = p.init && typedExpression(p.init, acorn);
 		const value = /^(?:\{|(?:async\s+)?function\b|class\b)/.test(p.init)
-			? `(${p.init})`
-			: p.init;
+			? `(${typed})`
+			: typed;
 		const run = sideEffects
 			? `if ((props as any).${p.prop ?? p.name} === undefined) ${value};`
 			: undefined;
@@ -1560,7 +1674,14 @@ function componentText(ctx, name, body, exported, params) {
 	// What the defaults of the parameters read, besides one another, comes from the props.
 	const fromDefaults = new Set(
 		declarations.flatMap((d) => [
-			...(readNames(d.statement ?? `const { ${d.code} } = 0;`) ?? []),
+			...freeStatement(
+				acorn.parse(
+					d.statement?.replaceAll('(props as any)', 'props') ??
+						`const { ${d.code} } = 0;`,
+					{ ecmaVersion: 'latest' },
+				),
+				[],
+			),
 		]),
 	);
 	fromDefaults.delete('props');
@@ -1614,7 +1735,9 @@ function componentText(ctx, name, body, exported, params) {
 			}
 		}
 		return out.map((o) =>
-			o.line ? `\t${o.line}` : `\t${o.kind} { ${o.texts.join(', ')} } = ${source};`,
+			o.line
+				? `\t${o.line}`
+				: `\t${o.kind} { ${typedPattern(o.texts.join(', '))} } = ${source};`,
 		);
 	};
 	const plainUnit = (name, text) => ({
@@ -1701,6 +1824,8 @@ function importLines(...contexts) {
 		['usesEscape', ESCAPE],
 		['usesClasses', CLASSES],
 		['usesStyle', STYLE],
+		['usesRaw', RAW],
+		['usesJson', JSON_OF],
 	]) {
 		if (!contexts.some((ctx) => ctx[used])) continue;
 		if (head.length > 0) head.push('');
@@ -2906,6 +3031,93 @@ function carryIncluded(nodes, file, writesMarkupHere) {
 }
 
 /**
+ * The nodes below the nodes that are in the same function of Pug: not those of a mixin, of
+ * a loop, or of the block of a call.
+ * @param nodes
+ * @param visit gets each `Code` and the branches (of an `if`, a `case`) around it
+ */
+function eachCodeOf(nodes, visit) {
+	const walk = (n, branches) => {
+		if (!n || typeof n !== 'object') return;
+		if (Array.isArray(n)) {
+			for (const c of n) walk(c, branches);
+			return;
+		}
+		if (n.type === 'Mixin' || n.type === 'Each') return;
+		if (n.type === 'Code' && !n.buffer) visit(n, branches);
+		const parts = n.type === 'Conditional' || n.type === 'When';
+		for (const key of ['block', 'consequent', 'alternate', 'nodes']) {
+			if (n[key]) walk(n[key], parts ? [...branches, n[key]] : branches);
+		}
+	};
+	walk(nodes, []);
+}
+
+/**
+ * The names that a function of Pug declares with `var` in a branch and again outside of
+ * that branch: it is one variable in Pug, and one of each branch in a component.
+ * @param nodes those of the function
+ */
+function declaredApart(nodes) {
+	const first = new Map();
+	const apart = new Set();
+	eachCodeOf(nodes, (n, branches) => {
+		let program;
+		try {
+			program = acorn.parse(n.val, { ecmaVersion: 'latest' });
+		} catch {
+			// Code that does not parse stops the conversion where it is converted.
+			return;
+		}
+		for (const st of program.body) {
+			if (st.type !== 'VariableDeclaration' || st.kind !== 'var') continue;
+			for (const name of st.declarations.flatMap((d) => bindingNames(d.id))) {
+				const around = first.get(name);
+				if (around === undefined) first.set(name, branches);
+				else if (!around.every((branch, i) => branch === branches[i])) apart.add(name);
+			}
+		}
+	});
+	return apart;
+}
+
+/**
+ * Whether the nodes give a name a value before they read it, in every branch: a turn of a
+ * loop then reads nothing that the turn before left in it.
+ * @param nodes
+ * @param name
+ * @param file
+ */
+function settles(nodes, name, file) {
+	const gives = (n) => {
+		if (n.type === 'Code' && !n.buffer) {
+			return declaredNames([n]).has(name) && !readFirst([n], file).has(name);
+		}
+		if (n.type === 'Conditional') {
+			return (
+				!namesIn(n.test).has(name) &&
+				settles(n.consequent.nodes, name, file) &&
+				settles(branchOf(n.alternate), name, file)
+			);
+		}
+		if (n.type === 'Case') {
+			const whens = n.block.nodes;
+			return (
+				!namesIn(n.expr).has(name) &&
+				whens.some((w) => w.expr === 'default') &&
+				whens.every((w) => !w.block || settles(w.block.nodes, name, file))
+			);
+		}
+		return false;
+	};
+	const at = nodes.findIndex(
+		(n) =>
+			gives(n) || namesReadBelow([n], file).has(name) || declaredNames([n]).has(name),
+	);
+	return at !== -1 && gives(nodes[at]);
+}
+
+/**
  * Gives a `var` of Pug the place that it has in the code that Pug writes. The declarations
  * of a component come before its JSX, so that `p= T` above `- var T = 'v'` would show the
  * value, and a second `- var T` would change what is written above it: such a `var` is
@@ -2930,6 +3142,7 @@ function orderDeclarations(nodes, file, scope) {
 		for (const name of names) read.add(name);
 	};
 	const inner = (below, options) => orderDeclarations(below, file, options);
+	const apart = declaredApart(nodes);
 	const code = (n) => {
 		let program;
 		try {
@@ -2959,6 +3172,24 @@ function orderDeclarations(nodes, file, scope) {
 				const names = bindingNames(d.id);
 				const name = d.id.type === 'Identifier' ? d.id.name : undefined;
 				if (d.init) add(namesIn(n.val.slice(d.init.start, d.init.end)));
+				const branches = names.find((one) => apart.has(one));
+				if (branches !== undefined) {
+					// One variable for all of them, which each assigns to.
+					const inLoop = scope?.loop && !settles(nodes, branches, file);
+					if (name === undefined || DATA_VARS.has(name) || inLoop) {
+						throw new Error(
+							`${branches} is declared in more than one branch: declare it once above them`,
+						);
+					}
+					rewritten = true;
+					if (scope && !declared.has(name)) hoisted.add(name);
+					if (d.init) {
+						out.push(`${name} = ${n.val.slice(d.init.start, d.init.end)}`);
+						assigned.add(name);
+						read.delete(name);
+					}
+					continue;
+				}
 				if (!d.init && !scope && name !== undefined) {
 					rewritten = true;
 					continue;
@@ -3212,7 +3443,7 @@ function renameTakenNames(nodes, file) {
 		const taken = acorn
 			.parseExpressionAt(head, 0, { ecmaVersion: 'latest' })
 			.params.flatMap((p) => bindingNames(p.type === 'RestElement' ? p.argument : p))
-			.filter((name) => TAKEN_NAMES.has(name));
+			.filter((name) => name === 'html' || OWN_NAMES.test(name));
 		if (taken.length === 0) return;
 		const alias = new Map(taken.map((name) => [name, `_${name}`]));
 		n.args = renameCode(head, alias).slice(1, -') => 0'.length);
@@ -3302,10 +3533,6 @@ function reachableMixins(file, contexts) {
 	}
 	return out;
 }
-
-// The names that the code of a component uses itself: a variable that has one would hide it.
-const OWN_NAMES =
-	/^(?:props|_eachOf|_escape|_classes|_style|_data|_vars|_entries|_arg\d+)$/;
 
 /**
  * Stops on what the converted code would drop, the block under a line of code (which Pug
@@ -4265,12 +4492,24 @@ function calledParts(parts, others, contexts) {
 	if (failedOne) throw failedOne.error;
 	for (const { ctx } of out) {
 		Object.assign(ctx, {
+			rt: new Set(),
 			usesEach: false,
 			usesEscape: false,
+			usesClasses: false,
+			usesStyle: false,
+			usesRaw: false,
+			usesJson: false,
 			chainCalls: [],
 			importedCalls: [],
 			needs: [],
 		});
+	}
+	const leftOut = new Set([...out].map(({ ctx }) => ctx));
+	const kept = new Set(
+		contexts.filter((ctx) => !leftOut.has(ctx)).flatMap((ctx) => ctx.refusals),
+	);
+	for (const { refusals } of leftOut) {
+		for (const line of refusals) if (!kept.has(line)) refused.delete(line);
 	}
 	for (const ctx of contexts) {
 		for (const [file, name] of ctx.needs) addTo(exportNeeds, file, name);
@@ -4394,12 +4633,14 @@ function convertChild(file, ast, extended, info) {
 			renderUnit(pageCtx, content);
 			blockContents.push({ unit: content, name: n.name, of: path.resolve(parent) });
 			pageCtx.unit = content;
-			const asText = slotInText(parent, n.name);
+			const { asText, pre } = slotPlace(parent, n.name);
 			if (asText) pageCtx.asText++;
+			if (pre) pageCtx.pre++;
 			slots.push(
 				`\t\t\t${JSON.stringify(n.name)}: (\n${block(n.nodes, pageCtx, 4)}\n\t\t\t)`,
 			);
 			if (asText) pageCtx.asText--;
+			if (pre) pageCtx.pre--;
 			pageCtx.unit = unit;
 		}
 		// A file that extends this one gives its blocks in `props.slots`: they win over
@@ -4999,6 +5240,7 @@ function indent(n) {
  */
 function use(expr, ctx) {
 	const mapped = mapExpr(expr);
+	noteWrites(expressionTree(mapped), ctx);
 	if (ctx.lost.size > 0) assertInReach(free(mapped, []), ctx);
 	for (const n of free(mapped, [...ctx.declared])) ctx.used.add(n);
 	// `p= n++` writes the variable, which cannot be a `const` then.
@@ -5113,6 +5355,80 @@ function block(nodes, ctx, depth) {
 }
 
 /**
+ * The names that a piece of code may give another value when it runs.
+ * @param tree
+ * @param ctx
+ */
+function writtenBy(tree, ctx) {
+	const own = boundByFunctions(tree);
+	const names = [...assignedNames(tree), ...mutatedNames(tree), ...handedOn(tree)];
+	const byCalls = mayDoSomething(tree) ? [...ctx.writtenByCalls] : [];
+	return [...names.filter((name) => !own.has(name)), ...byCalls];
+}
+
+/**
+ * Records what a piece of code may write.
+ * @param tree
+ * @param ctx
+ * @param atHead whether it runs at the head of the component, where those after it follow it
+ */
+function noteWrites(tree, ctx, atHead = false) {
+	if (!tree) return;
+	for (const name of writtenByFunctions(tree)) ctx.writtenByCalls.add(name);
+	if (atHead) return;
+	for (const name of writtenBy(tree, ctx)) ctx.touched.add(name);
+}
+
+/**
+ * Whether a declaration has to run where it is written, and not at the head of the
+ * component: it reads what the code above it wrote, or it writes what is read above it.
+ * @param code
+ * @param ctx
+ */
+function staysInPlace(code, ctx) {
+	const program = acorn.parse(mapExpr(code), { ecmaVersion: 'latest' });
+	if ([...namesIn(code)].some((name) => ctx.touched.has(name))) return true;
+	return ctx.started && mayDoSomething(program) && writtenBy(program, ctx).length > 0;
+}
+
+/**
+ * The statements before some content without the declarations that nothing reads, which the
+ * types refuse. One whose code may do something stays, with a `warning:`.
+ * @param stmts `{ code }`, with the `names` and the `sideEffects` of a declaration
+ * @param rest the content, in JSX
+ * @param ctx
+ */
+function readStatements(stmts, rest, ctx) {
+	let kept = stmts;
+	const isRead = (stmt) => {
+		const others = kept.filter((s) => s !== stmt).map((s) => s.code);
+		const reads = readNames([...others, `(<>${rest}</>);`].join('\n'));
+		return !reads || stmt.names.some((name) => reads.has(name));
+	};
+	for (let length = -1; length !== kept.length;) {
+		length = kept.length;
+		const unread = kept.find((s) => s.names && !s.sideEffects && !isRead(s));
+		if (unread) kept = kept.filter((s) => s !== unread);
+	}
+	if (kept.length < stmts.length) ctx.leftOut = true;
+	for (const s of kept) {
+		if (s.names && s.sideEffects && !isRead(s)) warnUnread(s.names, ctx);
+	}
+	return kept;
+}
+
+/**
+ * Warns of a declaration that nothing reads, which is written for what its code may do.
+ * @param names
+ * @param ctx
+ */
+function warnUnread(names, ctx) {
+	warnings.add(
+		`${path.relative(srcRoot, ctx.file)}: nothing reads ${names.join(', ')}, and its code may do something, so it is written: write it by hand`,
+	);
+}
+
+/**
  * Children of a block as JSX lines, one string for a block whose content is text.
  * @param all the nodes, with those that are not written (`markUnread`)
  * @param ctx
@@ -5127,25 +5443,44 @@ function children(all, ctx, depth) {
 		return [`${indent(depth)}{html(${textOf(nodes, ctx)})}`];
 	}
 	const out = [];
+	const inFunction = (code, rest) => {
+		const inner = `${indent(depth + 2)}<>\n${rest.join('\n')}\n${indent(depth + 2)}</>`;
+		return `${indent(depth)}{(() => {\n${code}\n${indent(depth + 1)}return (\n${inner}\n${indent(depth + 1)});\n${indent(depth)}})()}`;
+	};
 	for (let i = 0; i < nodes.length; i++) {
 		const n = nodes[i];
-		if (n.declares) {
+		if (n.declares && ctx.nesting === 0) {
 			for (const name of n.declares) {
 				ctx.declared.add(name);
 				ctx.hoisted.push(`let ${name}: any;`);
 			}
 			continue;
 		}
-		if (n.type === 'Code' && !n.buffer && ctx.nesting === 0 && declaresOnly(n.val)) {
+		if (n.declares) {
+			// Of a function of its own, which a variable of the same name outside is not in.
+			const mark = ctx.scopeDecls.length;
+			for (const name of n.declares) {
+				ctx.scopeDecls.push({ name, kind: 'let', isNew: !ctx.declared.has(name) });
+				ctx.declared.add(name);
+				ctx.lost.delete(name);
+			}
+			const rest = children(nodes.slice(i + 1), ctx, depth + 2);
+			closeScope(ctx, mark);
+			const code = n.declares.map((name) => `${indent(depth + 1)}let ${name}: any;`);
+			out.push(inFunction(code.join('\n'), rest));
+			return out;
+		}
+		const declaration = n.type === 'Code' && !n.buffer && declaresOnly(n.val);
+		if (declaration && ctx.nesting === 0 && !staysInPlace(n.val, ctx)) {
 			// A declaration is visible to the rest of the template: it goes to the
 			// top. An assignment stays where it is, so that what comes before it
 			// sees the old value (`- x = true` ... `- x = false` ...).
-			ctx.hoisted.push(declarationEntry(n.val, useStmt(n.val, ctx)));
+			ctx.hoisted.push(declarationEntry(n.val, useStmt(n.val, ctx, true)));
 			continue;
 		}
 		if (n.type === 'Code' && !n.buffer) {
 			// Statements: the rest of the siblings go into a function that sees them.
-			const stmts = [];
+			let stmts = [];
 			let j = i;
 			while (j < nodes.length && nodes[j].type === 'Code' && !nodes[j].buffer) {
 				stmts.push(nodes[j].val);
@@ -5153,15 +5488,24 @@ function children(all, ctx, depth) {
 			}
 			// What they declare is known to the rest once they were read.
 			const mark = ctx.scopeDecls.length;
-			const stmtCode = stmts
-				.map((s) => `${indent(depth + 1)}${useStmt(s, ctx)}`)
-				.join('\n');
+			stmts = stmts.map((s) => {
+				const code = useStmt(s, ctx);
+				// Of those in a branch, the ones that nothing reads are written.
+				const mayGo = ctx.nesting === 0 && declaresOnly(s);
+				return mayGo ? declarationEntry(s, code) : { code };
+			});
+			ctx.started = true;
+			// They are of the function that is written here: a declaration at the head of the
+			// component does not see them.
+			for (const { name } of ctx.scopeDecls.slice(mark)) ctx.touched.add(name);
 			const rest = children(nodes.slice(j), ctx, depth + 2);
 			closeScope(ctx, mark);
-			const inner = `${indent(depth + 2)}<>\n${rest.join('\n')}\n${indent(depth + 2)}</>`;
-			out.push(
-				`${indent(depth)}{(() => {\n${stmtCode}\n${indent(depth + 1)}return (\n${inner}\n${indent(depth + 1)});\n${indent(depth)}})()}`,
-			);
+			const kept = readStatements(stmts, rest.join('\n'), ctx);
+			if (kept.length === 0) out.push(...rest);
+			else {
+				const code = kept.map((s) => `${indent(depth + 1)}${s.code}`);
+				out.push(inFunction(code.join('\n'), rest));
+			}
 			return out;
 		}
 		if (n.type === 'Text') {
@@ -5170,7 +5514,10 @@ function children(all, ctx, depth) {
 			n.beforeBreak = breaks(nodes[i + 1]);
 		}
 		const lines = node(n, ctx, depth);
-		if (lines.length > 0) out.push(lines.join('\n'));
+		if (lines.length > 0) {
+			ctx.started = true;
+			out.push(lines.join('\n'));
+		}
 	}
 	return out;
 }
@@ -5204,12 +5551,56 @@ function bindingNames(pattern) {
 	}
 }
 
+// file -> the names that its code assigns to, and those whose value it changes
+const changesOf = new Map();
+/**
+ * The names that a program declares with an object or a list, and that the file gives another
+ * value (`o = null`) or an element of another type (`list.push(1)`).
+ * @param program
+ * @param file
+ */
+function looseNames(program, file) {
+	if (!changesOf.has(file)) {
+		const assigned = new Set();
+		const walk = (n) => {
+			if (!n || typeof n !== 'object') return;
+			if (Array.isArray(n)) {
+				for (const c of n) walk(c);
+				return;
+			}
+			if (n.type === 'Code') {
+				try {
+					assignedNames(acorn.parse(n.val, { ecmaVersion: 'latest' }), assigned);
+				} catch {
+					// Code that does not parse stops the conversion where it is converted.
+				}
+			}
+			for (const key of ['block', 'consequent', 'alternate', 'nodes']) walk(n[key]);
+		};
+		const nodes = converted.get(file)?.ast?.nodes ?? [];
+		walk(nodes);
+		changesOf.set(file, { assigned, changed: changedNames(nodes) });
+	}
+	const { assigned, changed } = changesOf.get(file);
+	const loose = new Set();
+	for (const { type, declarations } of program.body) {
+		if (type !== 'VariableDeclaration') continue;
+		for (const { id, init } of declarations) {
+			if (init?.type === 'ObjectExpression' && assigned.has(id.name)) loose.add(id.name);
+			const isList = init?.type === 'ArrayExpression' && init.elements.length > 0;
+			if (isList && changed.has(id.name)) loose.add(id.name);
+		}
+	}
+	return loose;
+}
+
 /**
  *
  * @param stmt
  * @param ctx
+ * @param atHead whether it goes to the head of the component
  */
-function useStmt(stmt, ctx) {
+function useStmt(stmt, ctx, atHead = false) {
 	if (/^\s*break\s*;?\s*$/.test(stmt)) {
 		throw new Error(
 			'- break is converted only as a statement of a when, or of an if in it: write it by hand',
@@ -5242,6 +5633,7 @@ function useStmt(stmt, ctx) {
 			ctx.used.add(n);
 		}
 	};
+	noteWrites(program, ctx, atHead);
 	for (const node of program.body) {
 		if (node.type === 'VariableDeclaration') {
 			for (const d of node.declarations) {
@@ -5308,9 +5700,17 @@ function useStmt(stmt, ctx) {
 		let start = '';
 		if (PROP_NAMES.has(n)) start = ` = (props as any).${n}`;
 		else if (passed) start = ` = (props as any).${n} ?? (props as any).meta?.${n}`;
-		ctx.hoisted.push(`let ${n}: any${start};`);
+		// A declaration above may read what the page passes.
+		const reader = ctx.hoisted.findIndex((h) =>
+			isIdentifierUsed(typeof h === 'string' ? h : h.code, n),
+		);
+		ctx.hoisted.splice(
+			reader === -1 ? ctx.hoisted.length : reader,
+			0,
+			`let ${n}: any${start};`,
+		);
 	}
-	const typedCode = typedProgram(mapped, program);
+	const typedCode = typedProgram(mapped, program, looseNames(program, ctx.file));
 	return typedCode.endsWith(';') || typedCode.endsWith('}') ? typedCode : `${typedCode};`;
 }
 
@@ -5329,6 +5729,65 @@ function isText(node) {
 		node.operator === '+' &&
 		(isText(node.left) || isText(node.right))
 	);
+}
+
+// What a string between quotes of JSX would not keep as it is.
+const NOT_PLAIN = /["&<>{}\\\t-\r]/;
+// A value that has no entity in it: a number, a boolean, nothing.
+const BARE_VALUE = /^(?:-?[\d.]+|true|false|null|undefined)$/;
+
+/**
+ * The value of an attribute that is empty for `true`, and left out for `false`.
+ * @param code
+ */
+function asAttribute(code) {
+	return `((v: any) => (v === true ? "" : v === false ? undefined : v))(${code})`;
+}
+
+/**
+ * Whether the value of an expression may be an object, by how it is written.
+ * @param node
+ */
+function mayBeObject(node) {
+	switch (node?.type) {
+		case 'ConditionalExpression': {
+			return mayBeObject(node.consequent) || mayBeObject(node.alternate);
+		}
+		case 'LogicalExpression': {
+			return mayBeObject(node.left) || mayBeObject(node.right);
+		}
+		case 'Identifier': {
+			return node.name !== 'undefined';
+		}
+		case 'ObjectExpression':
+		case 'ArrayExpression': {
+			return true;
+		}
+		case 'CallExpression': {
+			const { object, property } = node.callee;
+			return object?.name !== 'JSON' || property.name !== 'stringify';
+		}
+		case 'MemberExpression': {
+			return node.computed || node.property.name !== 'length';
+		}
+		default: {
+			return false;
+		}
+	}
+}
+
+/**
+ * What a browser reads for the text that Pug writes in an attribute without escaping it.
+ * @param text
+ */
+function readEntities(text) {
+	try {
+		return _raw(text);
+	} catch (error) {
+		throw new Error(`${error.message}: write the character, and \`&amp;\` for an \`&\``, {
+			cause: error,
+		});
+	}
 }
 
 /**
@@ -5351,14 +5810,21 @@ function attrsOf(tag, ctx) {
 		const name = a.name;
 		const val = a.val;
 		const isString = typeof val === 'string' && isStringLiteral(val);
-		const strValue = isString
-			? val.slice(1, -1).replaceAll(/\\(["'\\])/g, '$1')
-			: undefined;
+		// Pug writes the value of `href!=` as it is: what a browser reads is its text with the
+		// entities read, which the runtime escapes again.
+		let strValue = isString ? expressionTree(val).value : undefined;
+		if (isString && !a.mustEscape) strValue = readEntities(strValue);
+		const read = (code = val) => {
+			const written = use(code, ctx);
+			if (a.mustEscape || val === true || BARE_VALUE.test(val)) return written;
+			ctx.usesRaw = true;
+			return `_raw(${written})`;
+		};
 		if (name === 'class') {
 			// Pug writes no `class` for an empty name.
 			if (strValue === '') continue;
 			if (isString) classes.push(strValue);
-			else classes.push({ expr: use(val, ctx) });
+			else classes.push({ expr: read() });
 			continue;
 		}
 		if (!JSX_ATTRIBUTE_NAME.test(name)) {
@@ -5370,7 +5836,7 @@ function attrsOf(tag, ctx) {
 				);
 			}
 			spread.push(
-				`${JSON.stringify(name)}: ${isString ? JSON.stringify(strValue) : val === true ? '""' : use(val, ctx)}`,
+				`${JSON.stringify(name)}: ${isString ? JSON.stringify(strValue) : val === true ? '""' : read()}`,
 			);
 			continue;
 		}
@@ -5379,7 +5845,7 @@ function attrsOf(tag, ctx) {
 			// output only by a static page: spread it, as written, so that it is not typed.
 			// It stays where it was written: the order of the attributes is the output's.
 			out.push(
-				`{...({ ${JSON.stringify(name)}: ${isString ? JSON.stringify(strValue) : val === true ? '""' : use(val, ctx)} } as any)}`,
+				`{...({ ${JSON.stringify(name)}: ${isString ? JSON.stringify(strValue) : val === true ? '""' : read()} } as any)}`,
 			);
 			continue;
 		}
@@ -5387,7 +5853,7 @@ function attrsOf(tag, ctx) {
 			// CSS text (a string, a template literal, a variable): a static page
 			// (`<html static>`) writes a string as it is, as Pug did.
 			// The type of `style` is an object: the CSS text goes in as it is.
-			let text = isString ? JSON.stringify(strValue) : use(val, ctx);
+			let text = isString ? JSON.stringify(strValue) : read();
 			if (!isString && !isText(expressionTree(mapExpr(val)))) {
 				ctx.usesStyle = true;
 				text = `_style(${text})`;
@@ -5425,7 +5891,7 @@ function attrsOf(tag, ctx) {
 			out.push(`${prop}={${JSON.stringify(strValue)} as any}`);
 		} else if (isString) {
 			out.push(
-				/["&<>{}\\]/.test(strValue)
+				NOT_PLAIN.test(strValue)
 					? `${prop}={${JSON.stringify(strValue)}}`
 					: `${prop}="${strValue}"`,
 			);
@@ -5433,10 +5899,13 @@ function attrsOf(tag, ctx) {
 			// A value of true is an empty attribute in Pug (an HTML5 page, as the bare
 			// attribute above), and false leaves it out; React writes "true" and "false" for
 			// `data-*`, `aria-*` and the props whose values are those words (`draggable`).
-			const v = use(val, ctx);
-			out.push(
-				`${prop}={((v: any) => (v === true ? "" : v === false ? undefined : v))(${v})}`,
-			);
+			const v = read();
+			if (/^data-/i.test(name) && mayBeObject(expressionTree(mapExpr(val)))) {
+				ctx.usesJson = true;
+				out.push(`${prop}={_json(${v})}`);
+				continue;
+			}
+			out.push(`${prop}={${asAttribute(v)}}`);
 		} else {
 			// Pug leaves out an attribute whose value is `false` or `null`, as it does for
 			// `undefined`: such a branch of a condition is `undefined`, which the types of a
@@ -5445,7 +5914,11 @@ function attrsOf(tag, ctx) {
 			const value = omittedBranchesToUndefined(val, acorn, {
 				keepFalse: kind === 1 || kind === 2 || kind === 5,
 			});
-			out.push(`${prop}={${use(value, ctx)}}`);
+			// `title=a == b`: React leaves out the true of a text prop, whose type takes no
+			// number either. A boolean prop and one that holds a number take the value.
+			const isText = !element && !NUMBER_PROPS.has(prop) && ![1, 2, 3, 4].includes(kind);
+			const known = isText && isNumberOrBoolean(expressionTree(mapExpr(value)));
+			out.push(`${prop}={${known ? asAttribute(read(value)) : read(value)}}`);
 		}
 		if (name === 'id') id = true;
 	}
@@ -5453,7 +5926,7 @@ function attrsOf(tag, ctx) {
 		if (classes.every((c) => typeof c === 'string')) {
 			const joined = classes.join(' ');
 			out.unshift(
-				/["&<>{}\\]/.test(joined)
+				NOT_PLAIN.test(joined)
 					? `className={${JSON.stringify(joined)}}`
 					: `className="${joined}"`,
 			);
@@ -5564,31 +6037,33 @@ function inRawText(ctx) {
 }
 
 /**
- * Whether a mixin writes the block of a call in an element whose content is text, also
- * through the mixins that it hands the block on to.
- * @param nodes the template of the mixin
- * @param file the file of the mixin
- * @param mixins the mixins a call may name
- * @param inText whether the nodes are in such an element
- * @param seen the definitions that were looked at
+ * Whether what is given to the `block` of a mixin comes to be in one of the elements, through
+ * the mixins that it hands the block on to.
+ * @param elements the names of the elements
+ * @param nodes the nodes of the mixin
+ * @param file its file
+ * @param mixins those that its calls may name
+ * @param within whether the nodes are in such an element already
+ * @param seen the mixins that were followed
  */
-function blockInText(nodes, file, mixins, inText = false, seen = new Set()) {
-	const walk = (n, asText) => {
+function blockIn(elements, nodes, file, mixins, within = false, seen = new Set()) {
+	const walk = (n, inside) => {
 		if (!n || typeof n !== 'object') return false;
-		if (Array.isArray(n)) return n.some((c) => walk(c, asText));
-		if (n.type === 'MixinBlock') return asText;
+		if (Array.isArray(n)) return n.some((c) => walk(c, inside));
+		if (n.type === 'MixinBlock') return inside;
 		if (n.type === 'Include') {
 			const abs = includedFile(n, file);
 			const { ast } = convertFile(abs);
-			return blockInText(ast?.nodes ?? [], abs, mixins, asText, seen);
+			return blockIn(elements, ast?.nodes ?? [], abs, mixins, inside, seen);
 		}
 		if (n.type === 'Mixin') {
 			if (!n.call || !writesBlock(n.block?.nodes ?? [], file)) return false;
-			if (walk(n.block.nodes, asText)) return true;
+			if (walk(n.block.nodes, inside)) return true;
 			const called = mixins.get(component(n.name));
 			if (!called || seen.has(called.def)) return false;
 			seen.add(called.def);
-			return blockInText(
+			return blockIn(
+				elements,
 				called.def.block?.nodes ?? [],
 				called.file,
 				new Map([...mixins, ...(converted.get(called.file)?.reachable ?? [])]),
@@ -5596,23 +6071,76 @@ function blockInText(nodes, file, mixins, inText = false, seen = new Set()) {
 				seen,
 			);
 		}
-		const within =
-			asText || (n.type === 'Tag' && TEXT_ELEMENTS.has(n.name.toLowerCase()));
+		const below = inside || (n.type === 'Tag' && elements.has(n.name.toLowerCase()));
 		return ['block', 'consequent', 'alternate', 'nodes'].some((key) =>
-			walk(n[key], within),
+			walk(n[key], below),
 		);
 	};
-	return walk(nodes, inText);
+	return walk(nodes, within);
 }
 
 /**
- * Whether a layout writes a block in an element whose content is text.
+ * Where a layout writes a block.
  * @param layout the file, which is converted
  * @param name the name of the block
+ * @returns whether one of the places is in an element whose content is text (`asText`), or
+ * in a `pre`
  */
-function slotInText(layout, name) {
+function slotPlace(layout, name) {
 	const scope = closureOf(path.resolve(layout), renders);
-	return blockSites.some((s) => s.name === name && s.asText && scope.has(s.unit));
+	const sites = blockSites.filter((site) => site.name === name && scope.has(site.unit));
+	return {
+		asText: sites.some((site) => site.asText),
+		pre: sites.some((site) => site.pre),
+	};
+}
+
+/**
+ * Writes the body of an `each`, with the names that it binds in scope.
+ * @param n
+ * @param ctx
+ * @param write
+ * @returns `obj`, what is looped over; `inner`, what `write` gives; `params`, the names of
+ * the value and the key; `leave`, which puts the scope back once more (after its `else`)
+ */
+function loopOf(n, ctx, write) {
+	const added = [n.val, n.key].filter(Boolean);
+	// Pug declares them before it reads what it loops over.
+	const read = namesIn(n.obj);
+	const itself = added.find((name) => read.has(name));
+	if (itself !== undefined) {
+		throw new Error(
+			`each ${itself} reads the name that it binds (Pug reads no value there): write it by hand`,
+		);
+	}
+	const obj = use(n.obj, ctx);
+	const before = new Set(ctx.declared);
+	// Pug writes the body in a function of its own, which keeps its `var`.
+	const lostBefore = new Set(ctx.lost);
+	for (const a of added) {
+		ctx.declared.add(a);
+		ctx.loopVars.add(a);
+		ctx.lost.delete(a);
+	}
+	const hiding = new Set(ctx.overLoop);
+	for (const a of added) if (before.has(a)) ctx.overLoop.add(a);
+	ctx.scope.push(added);
+	ctx.nesting++;
+	const inner = write();
+	ctx.nesting--;
+	ctx.scope.pop();
+	ctx.overLoop = hiding;
+	const leave = () => {
+		ctx.declared = new Set([...before, ...ctx.undeclared]);
+		ctx.lost = new Set(lostBefore);
+	};
+	leave();
+	// A parameter that the body does not read is an error of `noUnusedParameters`: the
+	// key goes, and the value starts with an underscore.
+	const reads = (name) => isIdentifierUsed(inner ?? '', name);
+	const params = [reads(n.val) ? n.val : `_${n.val}`];
+	if (n.key && reads(n.key)) params.push(n.key);
+	return { obj, inner, params, leave };
 }
 
 /**
@@ -5640,23 +6168,15 @@ function textParts(nodes, ctx) {
 			const value = rawInclude(k, ctx);
 			if (value !== undefined) parts.push(value);
 		} else if (k.type === 'Each' && !k.alternate) {
-			const obj = use(k.obj, ctx);
-			const added = [k.val, k.key].filter(Boolean);
-			const before = new Set(ctx.declared);
-			for (const name of added) ctx.declared.add(name);
-			ctx.nesting++;
-			const body = textParts(k.block.nodes, ctx);
-			ctx.nesting--;
-			ctx.declared = before;
-			if (body === undefined) return;
-			const text = joinedText(body);
-			const reads = (name) => isIdentifierUsed(text, name);
-			const params = [reads(k.val) ? k.val : `_${k.val}`];
-			if (k.key && reads(k.key)) params.push(k.key);
+			const { obj, inner, params } = loopOf(k, ctx, () => {
+				const body = textParts(k.block.nodes, ctx);
+				return body && joinedText(body);
+			});
+			if (inner === undefined) return;
 			ctx.usesEach = true;
 			parts.push(
 				`_eachOf(${obj})
-					.map(([${params.join(', ')}]: any) => ${text})
+					.map(([${params.join(', ')}]: any) => ${inner})
 					.join('')`,
 			);
 		} else if (k.type === 'Conditional') {
@@ -5719,16 +6239,16 @@ function rawInclude(n, ctx) {
 		? path.join(libs, p)
 		: path.resolve(path.dirname(ctx.file), p);
 	const file = path.resolve(abs);
+	// Pug fails on it as well, wherever it is.
 	if (!existsSync(file)) {
 		refuse(ctx.unit, file, () => 'does not exist');
 		return;
 	}
+	const refuseHere = (why) => ctx.refusals.push(refuse(ctx.unit, file, why));
 	// Neither an @include nor a copy would run a filter (`include:markdown`).
 	if (n.filters?.length > 0) {
 		const names = n.filters.map((f) => `:${f.name}`).join(' ');
-		refuse(
-			ctx.unit,
-			file,
+		refuseHere(
 			() =>
 				`is included with a filter (${names}), which is not applied: write it by hand`,
 		);
@@ -5765,7 +6285,7 @@ function rawInclude(n, ctx) {
 		return `${mark}${JSON.stringify(readFileSync(abs, 'utf8'))}`;
 	}
 	if (ctx.text > 0) {
-		refuse(ctx.unit, file, readAsText);
+		refuseHere(readAsText);
 		return;
 	}
 	if (underRoot) {
@@ -5773,7 +6293,7 @@ function rawInclude(n, ctx) {
 		const fromRoot = path.relative(INCLUDE_ROOT, file).split(path.sep).join('/');
 		return JSON.stringify(`<!-- @include(/${fromRoot}) -->`);
 	}
-	refuse(ctx.unit, file, (name) => {
+	refuseHere((name) => {
 		const copy = `copy it in with --copy=${name}`;
 		// No root reaches out of the project.
 		if (name.startsWith('..')) return `is outside of the project: ${copy}`;
@@ -6055,42 +6575,9 @@ function node(n, ctx, depth) {
 			return lines;
 		}
 		case 'Each': {
-			const added = [n.val, n.key].filter(Boolean);
-			// Pug declares them before it reads what it loops over.
-			const read = namesIn(n.obj);
-			const itself = added.find((name) => read.has(name));
-			if (itself !== undefined) {
-				throw new Error(
-					`each ${itself} reads the name that it binds (Pug reads no value there): write it by hand`,
-				);
-			}
-			const obj = use(n.obj, ctx);
-			const before = new Set(ctx.declared);
-			// Pug writes the body in a function of its own, which keeps its `var`.
-			const lostBefore = new Set(ctx.lost);
-			for (const a of added) {
-				ctx.declared.add(a);
-				ctx.loopVars.add(a);
-				ctx.lost.delete(a);
-			}
-			const hiding = new Set(ctx.overLoop);
-			for (const a of added) if (before.has(a)) ctx.overLoop.add(a);
-			ctx.scope.push(added);
-			ctx.nesting++;
-			const inner = block(n.block.nodes, ctx, depth + 2);
-			ctx.nesting--;
-			ctx.scope.pop();
-			ctx.overLoop = hiding;
-			const leave = () => {
-				ctx.declared = new Set([...before, ...ctx.undeclared]);
-				ctx.lost = new Set(lostBefore);
-			};
-			leave();
-			// A parameter that the body does not read is an error of `noUnusedParameters`: the
-			// key goes, and the value starts with an underscore.
-			const reads = (name) => isIdentifierUsed(inner, name);
-			const params = [reads(n.val) ? n.val : `_${n.val}`];
-			if (n.key && reads(n.key)) params.push(n.key);
+			const { obj, inner, params, leave } = loopOf(n, ctx, () =>
+				block(n.block.nodes, ctx, depth + 2),
+			);
 			// What is looped over is known at the run: Pug loops over an array by index and
 			// over an object by key, and `.map` is the array's alone.
 			ctx.usesEach = true;
@@ -6228,10 +6715,11 @@ function node(n, ctx, depth) {
 			if ((n.attributeBlocks ?? []).length > 0) {
 				throw new Error(`+${n.name} in ${ctx.file} has &attributes: write it by hand`);
 			}
-			if (
-				n.attrs?.length > 0 &&
-				namesReadBelow(mixin.def.block?.nodes ?? [], mixin.file).has('attributes')
-			) {
+			const readsAttributes = namesReadBelow(
+				mixin.def.block?.nodes ?? [],
+				mixin.file,
+			).has('attributes');
+			if (n.attrs?.length > 0 && readsAttributes) {
 				throw new Error(
 					`+${n.name} in ${ctx.file} is called with attributes, which the mixin reads: write it by hand`,
 				);
@@ -6269,6 +6757,8 @@ function node(n, ctx, depth) {
 				if (attr === 'children' && hasBlock) continue;
 				set(attr, 'undefined');
 			}
+			// Pug gives every mixin the object of its attributes.
+			if (readsAttributes) set('attributes', '{}');
 			// A mixin that writes a block takes none from the props of the caller, which only
 			// a component that may be rendered with one has.
 			if (
@@ -6336,12 +6826,17 @@ function node(n, ctx, depth) {
 				// The statements of it are a function already (`nesting`), which takes their
 				// names out of the scope: what it loses is not lost here.
 				const lost = new Set(ctx.lost);
-				const asText = blockInText(mixin.def.block?.nodes ?? [], mixin.file, ctx.mixins);
+				const blockIsIn = (elements) =>
+					blockIn(elements, mixin.def.block?.nodes ?? [], mixin.file, ctx.mixins);
+				const asText = blockIsIn(TEXT_ELEMENTS);
+				const pre = blockIsIn(PRE);
 				if (asText) ctx.asText++;
+				if (pre) ctx.pre++;
 				ctx.nesting++;
 				const inner = children(n.block.nodes, ctx, depth + 1);
 				ctx.nesting--;
 				if (asText) ctx.asText--;
+				if (pre) ctx.pre--;
 				ctx.lost = lost;
 				ctx.unit = caller;
 				return [`${pad}<${open}>`, ...inner, `${pad}</${tag}>`];

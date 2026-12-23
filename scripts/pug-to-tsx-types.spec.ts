@@ -22,6 +22,7 @@ import {
 	booleanCondition,
 	hiddenComponent,
 	isIdentifierUsed,
+	isNumberOrBoolean,
 	jsxDeclarations,
 	literalKeys,
 	omittedBranchesToUndefined,
@@ -197,6 +198,38 @@ describe('typedExpression', () => {
 	});
 });
 
+describe('isNumberOrBoolean', () => {
+	const read = (code: string) =>
+		isNumberOrBoolean(acorn.parseExpressionAt(code, 0, { ecmaVersion: 'latest' }));
+
+	test.each(['1', 'true', 'l.length', 'n++', '-n', '!n', 'a == b', 'a * b', '1 + 2'])(
+		'%s gives a number or a boolean',
+		(code) => {
+			expect(read(code)).toBe(true);
+		},
+	);
+
+	test.each(['a ? 1 : b', 'a || false', '(a, b) || l.length'])(
+		'%s may give a number or a boolean',
+		(code) => {
+			expect(read(code)).toBe(true);
+		},
+	);
+
+	test.each([
+		"'1'",
+		'n',
+		'a + b',
+		'typeof n',
+		'void 0',
+		'l[length]',
+		'f()',
+		"a ? 'b' : c",
+	])('%s is not known to', (code) => {
+		expect(read(code)).toBe(false);
+	});
+});
+
 describe('typedProgram', () => {
 	test('types the functions of the statements and the constants of an object literal', () => {
 		const code = 'const sources = { a: 1 }; const f = (x) => x;';
@@ -216,6 +249,21 @@ describe('typedProgram', () => {
 		const code = 'let a = {}; var b = { c: 1 };';
 		expect(typedProgram(code, program(code))).toBe(
 			'let a: Record<string, any> = {}; var b: Record<string, any> = { c: 1 };',
+		);
+	});
+
+	test('types as any what may be another type than the first value', () => {
+		const code =
+			"var a = 1; let b = 'x'; const c = 2; const d = l.length; const e = 'y';";
+		expect(typedProgram(code, program(code))).toBe(
+			"var a: any = 1; let b: any = 'x'; const c: any = 2; const d: any = l.length; const e = 'y';",
+		);
+	});
+
+	test('types as any the names that the caller names', () => {
+		const code = "const a = ['x']; const b = { c: 1 }; const d = ['y'];";
+		expect(typedProgram(code, program(code), new Set(['a', 'b']))).toBe(
+			"const a: any = ['x']; const b: any = { c: 1 }; const d = ['y'];",
 		);
 	});
 
@@ -366,6 +414,23 @@ describe('pruneUnusedImports', () => {
 			'\n',
 		);
 		expect(pruneUnusedImports(text)).toBe('const x = MetaBody;');
+	});
+
+	test('a name in the text of an element or of a string is not used', () => {
+		const text = [
+			"import { html } from 'kamado/jsx';",
+			"import { Card } from './c.tsx';",
+			'',
+			"const x = <html title='Card'>Card</html>;",
+		].join('\n');
+		expect(pruneUnusedImports(text)).toBe("const x = <html title='Card'>Card</html>;");
+	});
+
+	test('a name in code that does not parse is used where it appears', () => {
+		const text = ["import { A, B } from './a.tsx';", '', 'const = A;'].join('\n');
+		expect(pruneUnusedImports(text)).toBe(
+			["import { A } from './a.tsx';", '', 'const = A;'].join('\n'),
+		);
 	});
 
 	test('a name that is only the property of an object is not used', () => {

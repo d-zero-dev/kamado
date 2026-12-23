@@ -3677,6 +3677,225 @@ html
 				}, 120_000);
 			});
 
+			const ORDER_PAGES: Record<string, string> = {
+				'__assets/htdocs/branches.pug': body(
+					`if k\n  - var m = 'a'\nelse if j\n  - var m = 'b'\nelse\n  - var m = 'c'\np= m\n`,
+				),
+				'__assets/htdocs/apart.pug': body(
+					`p= m\nif k\n  - var m = 'a'\nif !k\n  - var m = 'b'\np= m\n`,
+				),
+				'__assets/htdocs/whens.pug': body(
+					`case k\n  when 1\n    - var m = 'a'\n  default\n    - var m = 'b'\np= m\n`,
+				),
+				'__assets/htdocs/inmixin.pug': body(
+					`mixin g(a)\n  if a\n    - var c = 'x'\n  else\n    - var c = 'y'\n  p(class=c)= c\n+g(true)\n+g(false)\n`,
+				),
+				'__assets/htdocs/turns.pug': body(
+					`each x in [1, 2]\n  if x == 1\n    - var m = 'o'\n  else\n    - var m = 'e'\n  p= m\n`,
+				),
+				'__assets/htdocs/after.pug': body(
+					`- var x = 1\np= x\n- x = 2\np= x\n- var y = x + 1\n- var z = y + 1\np= y + z\n`,
+				),
+				'__assets/htdocs/afterif.pug': body(
+					`- var x = 1\nif k\n  - x = 2\n- var y = x\np= y\n`,
+				),
+				'__assets/htdocs/bymethod.pug': body(
+					`- var l = []\n- l.push('a')\n- var n = l.length\np= n\n`,
+				),
+				'__assets/htdocs/byfunction.pug': body(
+					`- var x = 1\n- var up = function () { x = 5; return 1 }\np= x\n- var r = up()\np= x + r\n`,
+				),
+				'__assets/htdocs/unread.pug': body(
+					`- var x = 1\n- x = 2\n- var y = x\np= x\ndiv\n  - var u = title\n  p a\n`,
+				),
+				// Another type than that of the first value.
+				'__assets/htdocs/retyped.pug': body(
+					`- var x = 1\n- x = 'a'\n- var o = { a: 1 }\n- const l = ['a']\n- l.push(1)\nif k\n  - o = null\np= x + l.join()\np= o ? 'y' : 'n'\n`,
+				),
+				'__assets/htdocs/passed.pug': body(
+					`- var a = title\n- title = 'x'\np= a\np= title\n`,
+				),
+				'__assets/htdocs/defaults.pug': body(
+					`- var { q = title } = {}\n- var f = (z = title) => z\np= q + f()\n`,
+				),
+			};
+
+			describe('the declarations of a page run in the order of Pug', () => {
+				let output: string;
+				beforeAll(() => {
+					({ output } = convertProject('order-pages', ORDER_PAGES));
+				}, 60_000);
+
+				test.each<[string, Record<string, unknown>, string]>([
+					['branches', { k: 1 }, '<p>a</p>'],
+					['branches', { j: 1 }, '<p>b</p>'],
+					['branches', {}, '<p>c</p>'],
+					['apart', { m: 'P', k: 1 }, '<p>P</p><p>a</p>'],
+					['apart', { m: 'P' }, '<p>P</p><p>b</p>'],
+					['whens', { k: 1 }, '<p>a</p>'],
+					['whens', {}, '<p>b</p>'],
+					['inmixin', {}, '<p class="x">x</p><p class="y">y</p>'],
+					['turns', {}, '<p>o</p><p>e</p>'],
+					['after', {}, '<p>1</p><p>2</p><p>7</p>'],
+					['afterif', { k: 1 }, '<p>2</p>'],
+					['afterif', {}, '<p>1</p>'],
+					['bymethod', {}, '<p>1</p>'],
+					['byfunction', {}, '<p>1</p><p>6</p>'],
+					['unread', { title: 'T' }, '<p>2</p><div><p>a</p></div>'],
+					['retyped', { k: 1 }, '<p>aa,1</p><p>n</p>'],
+					['retyped', {}, '<p>aa,1</p><p>y</p>'],
+					['passed', { title: 'T' }, '<p>T</p><p>x</p>'],
+					['defaults', { title: 'T' }, '<p>TT</p>'],
+				])('renders %s as Pug does with %o', (name, props, html) => {
+					expect(load(output, name)(props)).toBe(`<html><body>${html}</body></html>`);
+				});
+
+				test('passes the type check of the strictest configuration', () => {
+					expect(typeErrorsOf(output)).toBe('');
+				}, 120_000);
+			});
+
+			const ATTRIBUTE_PAGES: Record<string, string> = {
+				'__assets/htdocs/escapes.pug': body(
+					String.raw`p(title="a\nb" id="\u0041" class="c\\d") x` + '\n',
+				),
+				'__assets/htdocs/raw.pug': body(
+					`a(href!="/?a=1&amp;b=2" title!=v class!=c) x\na(style!=s onclick!="f(&quot;x&quot;)") y\n`,
+				),
+				'__assets/htdocs/json.pug': body(
+					`- var o = { a: { b: 1 } }\ni(data-o=o data-a=o.a data-v=v data-c=(v ? [v] : 'n')) x\n`,
+				),
+				// The type of these attributes is a string.
+				'__assets/htdocs/numbers.pug': body(
+					`- var n = 1\n- const l = [1]\np(title=n id=l.length lang=n + 1) x\na(href=n ? 2 : 'a') y\ninput(size=n checked=!v)\n`,
+				),
+				'__assets/htdocs/booleans.pug': body(
+					`p(title=v == 1 id=!v) x\na(href=v == 1) y\n`,
+				),
+				'__assets/htdocs/none.pug': body(
+					`mixin inner\n  p= attributes.id\nmixin link(href, name)\n  a(class!=attributes.class href=href)= name\n  +inner\n+link('/foo', 'foo')\n`,
+				),
+			};
+
+			describe('the values of attributes', () => {
+				let output: string;
+				beforeAll(() => {
+					({ output } = convertProject('attribute-pages', ATTRIBUTE_PAGES));
+				}, 60_000);
+
+				test.each<[string, Record<string, unknown>, string]>([
+					['escapes', {}, '<p class="c\\d" title="a\nb" id="A">x</p>'],
+					[
+						'raw',
+						{ v: 'a &lt; b', c: ['d', 'e'], s: 'color:red' },
+						'<a class="d e" href="/?a=1&amp;b=2" title="a &lt; b">x</a><a style="color:red" onclick="f(&quot;x&quot;)">y</a>',
+					],
+					['raw', {}, '<a href="/?a=1&amp;b=2">x</a><a onclick="f(&quot;x&quot;)">y</a>'],
+					[
+						'json',
+						{ v: 1 },
+						'<i data-o="{&quot;a&quot;:{&quot;b&quot;:1}}" data-a="{&quot;b&quot;:1}" data-v="1" data-c="[1]">x</i>',
+					],
+					[
+						'json',
+						{ v: false },
+						'<i data-o="{&quot;a&quot;:{&quot;b&quot;:1}}" data-a="{&quot;b&quot;:1}" data-c="n">x</i>',
+					],
+					[
+						'numbers',
+						{ v: 1 },
+						'<p title="1" id="1" lang="2">x</p><a href="2">y</a><input size="1"/>',
+					],
+					['booleans', { v: 2 }, '<p>x</p><a>y</a>'],
+					['none', {}, '<a href="/foo">foo</a><p></p>'],
+				])('renders %s as Pug does with %o', (name, props, html) => {
+					expect(load(output, name)(props)).toBe(`<html><body>${html}</body></html>`);
+				});
+
+				test('writes a true as an empty attribute, as Pug does in a page with a doctype', () => {
+					const render = load(output, 'booleans');
+					expect(render({ v: 1 })).toContain('<p title="">x</p><a href="">y</a>');
+					expect(load(output, 'numbers')({})).toContain('size="1" checked=""');
+				});
+
+				test('escapes again what a browser reads for an attribute that Pug does not escape', () => {
+					// Pug writes `&b=2` and `&copy;` as they are: a browser reads the same value.
+					const { output: raw } = convertProject('attribute-raw', {
+						'__assets/htdocs/index.pug': body(
+							`a(href!="/?a=1&b=2" title!="&copy; &#169; &#xA9;") x\na(href!=v) y\n`,
+						),
+					});
+					const render = load(raw, 'index');
+					expect(render({ v: '/?a=1&copy=2' })).toContain(
+						'<a href="/?a=1&amp;b=2" title="© © ©">x</a><a href="/?a=1&amp;copy=2">y</a>',
+					);
+					expect(() => render({ v: 'a "b"' })).toThrow(
+						'" in an attribute that is not escaped (!=): a "b"',
+					);
+					expect(() => render({ v: '&hellip;' })).toThrow('&hellip; in an attribute');
+				}, 60_000);
+
+				test('passes the type check of the strictest configuration', () => {
+					expect(typeErrorsOf(output)).toBe('');
+				}, 120_000);
+			});
+
+			const PART_PAGES: Record<string, string> = {
+				'__assets/_libs/mixin/pre.pug': `mixin w\n  pre\n    block\nmixin v\n  +w\n    block\n`,
+				'__assets/_libs/mixin/card.pug': `mixin card\n  p c\n`,
+				'__assets/_libs/layouts/pre.pug': `html\n  body\n    pre\n      block content\n`,
+				'__assets/htdocs/keys.pug': body(
+					`mixin m({ html = 'd', props = html + 'e', o: { _raw = 'f' } })\n  p= html + props + _raw\n+m({ html: 'x', o: {} })\n+m({ o: { _raw: 'y' } })\n`,
+				),
+				'__assets/htdocs/names.pug': body(
+					`mixin m(_vars, _entries, _data)\n  each v, k in _entries\n    b= k + v\n  else\n    i none\n  p= _vars + _data + title\n+m('x', { a: 1 }, 'y')\n`,
+				),
+				'__assets/htdocs/defaults.pug': body(
+					`mixin m(a = [1, 2].map(q => q + 1).join(), { b = [title].map(q => q + title).join() } = {})\n  p= a + b\n+m\n+m('x', { b: 'y' })\n`,
+				),
+				'__assets/htdocs/inpre.pug': body(
+					`include /mixin/pre.pug\n+w\n  | a\n  |   b\n  code c\n+v\n  | a\n  |   b\n`,
+				),
+				'__assets/htdocs/preslot.pug': `extends /layouts/pre.pug\nblock content\n  | a\n  |   b\n`,
+				'__assets/htdocs/loops.pug': `mixin show\n  | #{x};\n${body(`script\n  each x in [1, 2]\n    +show\n`)}`,
+				'__assets/htdocs/uncalled.pug': body(
+					`include /mixin/card.pug\ndiv\n  mixin un(c)\n    p(class=c style=c data-c=c title!=c) a\n    p!= c\n    +card\np Card\n`,
+				),
+			};
+
+			describe('the parameters and the blocks of mixins', () => {
+				let output: string;
+				beforeAll(() => {
+					({ output } = convertProject('part-pages', PART_PAGES));
+				}, 60_000);
+
+				test.each<[string, Record<string, unknown>, string]>([
+					['keys', {}, '<p>xxef</p><p>ddey</p>'],
+					['names', { title: 'T' }, '<b>a1</b><p>xyT</p>'],
+					['defaults', { title: 'T' }, '<p>2,3TT</p><p>xy</p>'],
+					['inpre', {}, '<pre>a\n  b<code>c</code></pre><pre>a\n  b</pre>'],
+					['preslot', {}, '<pre>a\n  b</pre>'],
+					['loops', { x: 'P' }, '<script>P;P;</script>'],
+					['uncalled', {}, '<div></div><p>Card</p>'],
+				])('renders %s as Pug does with %o', (name, props, html) => {
+					expect(load(output, name)(props)).toBe(`<html><body>${html}</body></html>`);
+				});
+
+				test('passes the type check of the strictest configuration', () => {
+					expect(typeErrorsOf(output)).toBe('');
+				}, 120_000);
+
+				test('does not refuse the include of a mixin that nothing calls', () => {
+					const { said } = convertProject('uncalled-include', {
+						'__assets/_libs/note.txt': 'T',
+						'__assets/htdocs/index.pug': body(
+							`div\n  mixin un\n    include /note.txt\np b\n`,
+						),
+					});
+					expect(said).not.toContain('refused:');
+				}, 60_000);
+			});
+
 			const IF_Q = `if k\n  ${Q}`;
 			const outOfIf = (name: string) =>
 				`${name} is declared inside an if, a case or a tag and read outside of it`;
@@ -3972,6 +4191,49 @@ html
 						'__assets/_libs/mixin/m.pug': `mixin g\n  p(class='a') b\n`,
 					}),
 					`has something else in it`,
+				],
+				[
+					'a parameter of a mixin is named attributes',
+					page(body(`mixin m(attributes)\n  p= attributes\n+m('x')\n`)),
+					'a mixin has a parameter named attributes',
+				],
+				[
+					'a turn of a loop may read what the turn before declared in a branch',
+					page(
+						body(
+							`each x in [1, 2]\n  if x == 1\n    - var m = 'o'\n  else if x == 3\n    - var m = 'e'\n  p= m\n`,
+						),
+					),
+					'm is declared in more than one branch',
+				],
+				[
+					'a pattern declares a name in more than one branch',
+					page(
+						body(
+							`if k\n  - var { m } = { m: 1 }\nelse\n  - var { m } = { m: 2 }\np= m\n`,
+						),
+					),
+					'm is declared in more than one branch',
+				],
+				[
+					'an attribute that is not escaped has a quote',
+					page(body(`a(title!='a "b"') x\n`)),
+					'" in an attribute that is not escaped (!=)',
+				],
+				[
+					'an attribute that is not escaped has an entity that is not known',
+					page(body(`a(title!="&hellip;") x\n`)),
+					'&hellip; in an attribute that is not escaped (!=)',
+				],
+				[
+					'an attribute that is not escaped has an entity without its end',
+					page(body(`a(title!="a &copy b") x\n`)),
+					'&copy in an attribute that is not escaped (!=)',
+				],
+				[
+					'a variable takes the name of the helper of an attribute',
+					page(body(`- var _raw = '/x'\na(href!=_raw) x\n`)),
+					'rename _raw',
 				],
 				[
 					'a mixin of the layout writes a variable that a block reads',
