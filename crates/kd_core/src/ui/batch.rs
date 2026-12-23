@@ -13,7 +13,7 @@
 
 use super::moves::{self, Step};
 use super::{
-	Change, Done, Edit, Fail, Journal, KeyChange, Meta, Overrides, Ui, Value, file_hash,
+	Change, Done, Edit, Fail, Journal, KeyChange, Meta, Overrides, Ui, Value, counters, file_hash,
 	hash_expected,
 };
 use std::fs;
@@ -1589,6 +1589,7 @@ pub(super) fn overlaps(items: &[Item], errors: &mut Errors) {
 			.flatten()
 			.copied()
 			.filter(|i| {
+				counters::bump("overlap-look");
 				!matches!(i.edit.change, Change::Create { .. })
 					// what comes after a page is made at the URL names the page that is made
 					&& !(created.contains(url)

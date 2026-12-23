@@ -2,6 +2,7 @@
 //!
 //! See `docs/v3/RFC.md` §9 for what the whole pipeline does.
 
+mod counters;
 mod cp932_table;
 pub mod dom;
 pub mod encode;

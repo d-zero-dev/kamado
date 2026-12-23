@@ -15,6 +15,7 @@
 //!   string. A `<head>` is inserted when the root has none, so rules that
 //!   insert into the head always have an anchor.
 
+use crate::counters;
 use crate::dom::{Document, NodeId, ROOT};
 use crate::parser::{is_js_space, parse, split_xml_declaration};
 use crate::serialize::{Options, inner_html_with, outer_html_with};
@@ -44,6 +45,7 @@ fn normalize_comment_ends(html: &str) -> String {
 	let mut pos = 0;
 	while let Some(open) = html[pos..].find("<!--") {
 		let body = pos + open + 4;
+		counters::bump("comment-end-search");
 		let Some(end) = html[body..].find("--!>") else {
 			break;
 		};
@@ -213,10 +215,11 @@ mod tests {
 	#[test]
 	fn many_comments_without_the_alternate_terminator_are_scanned_once() {
 		let html = "<!-- x -->".repeat(100_000);
-		let started = std::time::Instant::now();
+		counters::reset();
 		assert_eq!(Page::parse(&html).serialize().len(), html.len());
-		assert!(
-			started.elapsed().as_secs() < 5,
+		assert_eq!(
+			counters::get("comment-end-search"),
+			1,
 			"the normalization must be linear"
 		);
 	}
@@ -290,10 +293,11 @@ mod tests {
 	#[test]
 	fn many_processing_instructions_without_a_terminator_are_scanned_once() {
 		let html = "<?a>".repeat(100_000);
-		let started = std::time::Instant::now();
+		counters::reset();
 		assert_eq!(Page::parse(&html).serialize().len(), html.len());
-		assert!(
-			started.elapsed().as_secs() < 5,
+		assert_eq!(
+			counters::get("pi-end-search"),
+			1,
 			"the `?>` search must not restart each time"
 		);
 	}

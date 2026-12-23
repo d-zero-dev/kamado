@@ -21,6 +21,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
+mod counters;
 pub mod edit;
 
 /// Objects with fewer keys than this are checked for a duplicate key by a scan of the
@@ -675,13 +676,20 @@ impl Parser<'_> {
 			let key_pos = self.pos;
 			let key = self.parse_string()?;
 			let duplicate = if pairs.len() < LINEAR_KEYS {
-				pairs.iter().any(|(k, _)| *k == key)
+				pairs.iter().any(|(k, _)| {
+					counters::bump("key-scan");
+					*k == key
+				})
 			} else {
 				// `pairs` grows by one key at a time, so this is true once: the set starts
 				// with the keys of the scan, and every key after it is added below.
 				if pairs.len() == LINEAR_KEYS {
-					seen.extend(pairs.iter().map(|(k, _)| k.clone()));
+					seen.extend(pairs.iter().map(|(k, _)| {
+						counters::bump("key-set");
+						k.clone()
+					}));
 				}
+				counters::bump("key-set");
 				!seen.insert(key.clone())
 			};
 			if duplicate {
@@ -934,11 +942,12 @@ mod tests {
 	#[test]
 	fn an_object_of_a_hundred_thousand_keys_parses_in_linear_time() {
 		let source = object_of(100_000, "");
-		let started = std::time::Instant::now();
+		counters::reset();
 		let value = parse(&source).unwrap();
-		// A scan of the keys so far takes about 40 seconds here (debug build), the set
-		// about a tenth of a second: the bound is far from both.
-		assert!(started.elapsed() < std::time::Duration::from_secs(10));
+		// Only the 16 keys before the set compare with every key so far (0 + 1 + ... + 15), and
+		// every key goes into the set once.
+		assert_eq!(counters::get("key-scan"), 120);
+		assert_eq!(counters::get("key-set"), 100_000);
 		assert_eq!(value.as_object().map(<[_]>::len), Some(100_000));
 	}
 
