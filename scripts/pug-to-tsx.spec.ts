@@ -3088,6 +3088,17 @@ html
 				'__assets/_libs/layouts/consts.pug':
 					"- const A = 'a'\n- const B = A + 'b'\nhtml\n  body\n    mixin g\n      p= B\n    block content\n",
 				'__assets/htdocs/consts.pug': child('consts', 'block content\n  +g\n'),
+				'__assets/htdocs/spare.pug': child(
+					'plain',
+					'mixin idle\n  each v in [1]\n    p= v\nblock content\n  p c\n',
+				),
+				// What a mixin that nothing calls asks of a layout is not asked.
+				'__assets/_libs/layouts/unasked.pug':
+					'- var t = k\nmixin g\n  p= t\nhtml\n  body\n    block content\n',
+				'__assets/htdocs/unasked.pug': child(
+					'unasked',
+					'mixin spare\n  +g\nblock content\n  p c\n',
+				),
 			};
 
 			describe('the paths that only some inputs take', () => {
@@ -3125,6 +3136,181 @@ html
 					],
 					['incext', {}, '<div><p>c</p></div><p>eg</p><p>lg</p>'],
 					['unused', {}, '<p>c</p>'],
+					['spare', {}, '<p>c</p>'],
+					['unasked', {}, '<p>c</p>'],
+				])('renders %s as Pug does with %o', (name, props, html) => {
+					expect(load(output, name)(props)).toBe(`<html><body>${html}</body></html>`);
+				});
+
+				test('passes the type check of the strictest configuration', () => {
+					expect(typeErrorsOf(output)).toBe('');
+				}, 120_000);
+			});
+
+			// Pug's parameters are of the mixin alone: what the mixin calls reads the variables
+			// of the template under the same names.
+			const ofMixin = (file: string, calls: string) =>
+				`include /mixin/${file}.pug\n${body(calls)}`;
+			const ARG_PAGES: Record<string, string> = {
+				'__assets/_libs/mixin/crumbs.pug':
+					'mixin crumbs\n  p= label\nmixin list(label)\n  p= label\n  +crumbs\n',
+				'__assets/htdocs/crumbs.pug': ofMixin('crumbs', "+list\n+list('x')\n"),
+				'__assets/_libs/mixin/local.pug':
+					"mixin leaf\n  p= v\nmixin wrap\n  - var v = 'own'\n  p= v\n  +leaf\n",
+				'__assets/htdocs/local.pug': ofMixin('local', '+wrap\n'),
+				'__assets/_libs/mixin/chain.pug':
+					"mixin last\n  p= label\nmixin mid(label)\n  p= label\n  +last\nmixin first(label)\n  +mid('m')\n",
+				'__assets/htdocs/chain.pug': ofMixin('chain', "+first('t')\n"),
+				'__assets/_libs/mixin/renamed.pug':
+					'mixin m({ label: own })\n  p= own\n  p= label\n',
+				'__assets/htdocs/renamed.pug': ofMixin('renamed', "+m({})\n+m({ label: 'k' })\n"),
+				'__assets/_libs/mixin/keys.pug':
+					'mixin tail\n  p= title\nmixin card({ title } = {})\n  p= title\n  +tail\n',
+				'__assets/htdocs/keys.pug': ofMixin(
+					'keys',
+					"+card({})\n+card({ title: 'c' })\n+card\n",
+				),
+				'__assets/_libs/mixin/spread.pug': 'mixin m({ a }, b)\n  p= a\n  p= b\n',
+				'__assets/htdocs/spread.pug': `- var item = { a: 'x', b: 'leak' }\n${ofMixin(
+					'spread',
+					"+m(item)\n+m(item, 'y')\n+m({ a: 'o', b: 'z' }, 'w')\n",
+				)}`,
+				'__assets/_libs/mixin/closure.pug':
+					'mixin box(label)\n  div\n    mixin show\n      p= label\n    +show\n',
+				'__assets/htdocs/closure.pug': ofMixin('closure', "+box('b')\n"),
+				'__assets/_libs/part/label.pug': 'p= label\n',
+				'__assets/_libs/mixin/boxed.pug':
+					'mixin boxed(label)\n  include /part/label.pug\n',
+				'__assets/htdocs/part.pug': ofMixin('boxed', "+boxed('b')\n"),
+				'__assets/_libs/part/leaf.pug': 'include /mixin/crumbs.pug\n+crumbs\n',
+				'__assets/_libs/mixin/framed.pug':
+					'mixin framed(label)\n  p= label\n  include /part/leaf.pug\n',
+				'__assets/htdocs/through.pug': ofMixin('framed', "+framed('f')\n"),
+				'__assets/_libs/mixin/site.pug':
+					'mixin host\n  p= pkg.production.host\nmixin m(site)\n  p= site\n  +host\n',
+				'__assets/htdocs/site.pug': ofMixin('site', "+m('s')\n+m\n"),
+				'__assets/_libs/data/frag.html': '<b>f</b>',
+				'__assets/_libs/mixin/frag.pug':
+					'mixin n(data)\n  include /data/frag.html\n  p= data\n',
+				'__assets/htdocs/frag.pug': ofMixin('frag', "+n\n+n('d')\n"),
+			};
+
+			describe('the arguments of a mixin are its own', () => {
+				let output: string;
+				beforeAll(() => {
+					({ output } = convertProject('arg-pages', ARG_PAGES));
+				}, 60_000);
+
+				const HOST = { site: { host: 'h' }, pkg: { production: { host: 'h' } } };
+				test.each<[string, Record<string, unknown>, string]>([
+					['crumbs', { label: 'G' }, '<p></p><p>G</p><p>x</p><p>G</p>'],
+					['local', { v: 'G' }, '<p>own</p><p>G</p>'],
+					['chain', { label: 'G' }, '<p>m</p><p>G</p>'],
+					['renamed', { label: 'P' }, '<p></p><p>P</p><p>k</p><p>P</p>'],
+					['keys', { title: 'P' }, '<p></p><p>P</p><p>c</p><p>P</p><p></p><p>P</p>'],
+					['spread', {}, '<p>x</p><p></p><p>x</p><p>y</p><p>o</p><p>w</p>'],
+					['closure', { label: 'G' }, '<div><p>b</p></div>'],
+					['part', { label: 'G' }, '<p>b</p>'],
+					// A mixin of a file that a mixin includes is defined inside of it.
+					['through', { label: 'G' }, '<p>f</p><p>f</p>'],
+					['site', HOST, '<p>s</p><p>h</p><p></p><p>h</p>'],
+					['frag', { data: { frag: '<b>f</b>' } }, '<b>f</b><p></p><b>f</b><p>d</p>'],
+				])('renders %s as Pug does with %o', (name, props, html) => {
+					expect(load(output, name)(props)).toBe(`<html><body>${html}</body></html>`);
+				});
+
+				test('passes the type check of the strictest configuration', () => {
+					expect(typeErrorsOf(output)).toBe('');
+				}, 120_000);
+
+				test('takes every key of PageProps as the name of a parameter', () => {
+					const types = readFileSync(
+						path.resolve(import.meta.dirname, '../packages/kamado/src/jsx/index.ts'),
+						'utf8',
+					);
+					const [, members = ''] =
+						/export interface PageProps \{\n([\s\S]*?)\n\}/.exec(types) ?? [];
+					const keys = [...members.matchAll(/^\treadonly (\w+)\??:/gm)].map((m) => m[1]);
+					expect(keys).toContain('page');
+					const project = convertProject('page-props-params', {
+						'__assets/htdocs/index.pug': `mixin m(${keys.join(', ')})\n${keys
+							.map((k) => `  p= ${k}\n`)
+							.join('')}${body(`+m(${keys.map((k) => `'${k}'`).join(', ')})\n`)}`,
+					});
+					expect(typeErrorsOf(project.output)).toBe('');
+				}, 120_000);
+			});
+
+			const PUG_SCOPE_PAGES: Record<string, string> = {
+				// A call without a block writes none, inside of a mixin that was given one.
+				'__assets/_libs/mixin/blocks.pug':
+					'mixin inner\n  div\n    block\nmixin outer\n  +inner\n  block\n',
+				'__assets/htdocs/blocks.pug': ofMixin('blocks', '+outer\n  p x\n'),
+				// A file of mixins writes what it includes besides them.
+				'__assets/_libs/part/inc.pug': 'p inc\n',
+				'__assets/_libs/mixin/beside.pug': 'mixin g0\n  p g\ninclude /part/inc.pug\n',
+				'__assets/htdocs/beside.pug': body('div\n  include /mixin/beside.pug\n'),
+				// A mixin does not see the variable of a loop around the call.
+				'__assets/_libs/mixin/row.pug': 'mixin row\n  p= item\n',
+				'__assets/htdocs/looped.pug': `include /mixin/row.pug\n${body("each item in ['loop']\n  +row\n  i= item\n")}`,
+				'__assets/_libs/part/vars.pug': "- var T = 'v'\n- var L = ['a', 'b']\n",
+				'__assets/htdocs/incvar.pug': body('include /part/vars.pug\np= T\np= L[1]\n'),
+				'__assets/_libs/layouts/own.pug': 'div\n  block content\n    p default\n',
+				'__assets/_libs/part/ext.pug': 'extends /layouts/own.pug\n',
+				'__assets/_libs/layouts/outer.pug':
+					'html\n  body\n    include /part/ext.pug\n    block content\n',
+				'__assets/htdocs/incblock.pug':
+					'extends /layouts/outer.pug\nblock content\n  p X\n',
+				'__assets/_libs/mixin/whole.pug': "mixin m({ a } = { a: 'd' })\n  p= a\n",
+				'__assets/htdocs/whole.pug': ofMixin('whole', "+m\n+m({ a: 'g' })\n"),
+				'__assets/_libs/mixin/computed.pug': "mixin m({ ['x']: v })\n  p= v\n",
+				'__assets/htdocs/computed.pug': ofMixin('computed', "+m({})\n+m({ x: 'g' })\n"),
+				'__assets/_libs/mixin/others.pug': 'mixin m({ ...rest })\n  p= rest.title\n',
+				'__assets/htdocs/others.pug': ofMixin('others', "+m({})\n+m({ title: 'g' })\n"),
+				'__assets/_libs/mixin/extra.pug': 'mixin m({ a })\n  p= a\n  p= title\n',
+				'__assets/htdocs/extra.pug': `- var item = { a: 'x', title: 'other' }\n${ofMixin('extra', '+m(item)\n')}`,
+				'__assets/_libs/mixin/named.pug':
+					'mixin c(children)\n  p= children\nmixin k(key, ref)\n  p= key\n  p= ref\nmixin o(props, html)\n  //c\n  p= props\n  p= html\nmixin d({ key, html } = {})\n  p= key\n  p= html\n',
+				'__assets/htdocs/named.pug': ofMixin(
+					'named',
+					"+c\n  b blk\n+c('g')\n+k('k', 'r')\n+o('p', 'h')\n+d({ key: 'x', html: 'y' })\n",
+				),
+				'__assets/_libs/mixin/many.pug':
+					'mixin list(head, ...items)\n  p= head\n  each i in items\n    b= i\n',
+				'__assets/htdocs/many.pug': ofMixin('many', "+list('h', 'x', 'y')\n+list\n"),
+				"__assets/_libs/part/it's.pug": 'p q\n',
+				'__assets/htdocs/quoted.pug': body("div\n  include /part/it's.pug\n"),
+				'__assets/htdocs/empty.pug': `- var no = false\n${body("mixin m(a)\n  p(class=a) t\n+m\n+m('z')\n")}`,
+				'__assets/_libs/layouts/plain.pug': 'html\n  body\n    block content\n',
+				'__assets/htdocs/nothing.pug':
+					'extends /layouts/plain.pug\nmixin spare\n  +nothing\nblock content\n  p c\n',
+			};
+
+			describe('what a component reads is what Pug reads', () => {
+				let output: string;
+				beforeAll(() => {
+					({ output } = convertProject('pug-scope-pages', PUG_SCOPE_PAGES));
+				}, 60_000);
+
+				test.each<[string, Record<string, unknown>, string]>([
+					['blocks', {}, '<div></div><p>x</p>'],
+					['beside', {}, '<div><p>inc</p></div>'],
+					['looped', { item: 'G' }, '<p>G</p><i>loop</i>'],
+					['incvar', {}, '<p>v</p><p>b</p>'],
+					['incblock', {}, '<div><p>default</p></div><p>X</p>'],
+					['whole', {}, '<p>d</p><p>g</p>'],
+					['computed', { x: 'P' }, '<p></p><p>g</p>'],
+					['others', { title: 'P' }, '<p></p><p>g</p>'],
+					['extra', { title: 'P' }, '<p>x</p><p>P</p>'],
+					[
+						'named',
+						{},
+						'<p></p><p>g</p><p>k</p><p>r</p><!--c--><p>p</p><p>h</p><p>x</p><p>y</p>',
+					],
+					['many', {}, '<p>h</p><b>x</b><b>y</b><p></p>'],
+					['quoted', {}, '<div><p>q</p></div>'],
+					['empty', {}, '<p>t</p><p class="z">t</p>'],
+					['nothing', {}, '<p>c</p>'],
 				])('renders %s as Pug does with %o', (name, props, html) => {
 					expect(load(output, name)(props)).toBe(`<html><body>${html}</body></html>`);
 				});
@@ -3209,9 +3395,9 @@ html
 				[
 					'a mixin of an included file that extends reads a name of the file',
 					page(body('include /component/e.pug\n+g\n'), {
-						'__assets/_libs/layouts/base.pug': SLOT,
+						'__assets/_libs/layouts/base.pug': `block vars\n${SLOT}`,
 						'__assets/_libs/component/e.pug':
-							"extends /layouts/base.pug\n- var t = 'x'\nmixin g\n  p= t\nblock content\n  p c\n",
+							"extends /layouts/base.pug\nmixin g\n  p= t\nblock vars\n  - var t = 'x'\nblock content\n  p c\n",
 					}),
 					'reads t, which its file declares',
 				],
@@ -3363,6 +3549,53 @@ html
 					'a default of a pattern runs and nothing reads it',
 					page(`mixin g({ a = String(1) })\n  p y\n${body('+g({})\n')}`),
 					'nothing reads a, and the default of the pattern may do something',
+				],
+				[
+					'a mixin inside reads a parameter and calls a mixin that does not see it',
+					page(`include /mixin/a.pug\n${body("+box('b')\n")}`, {
+						'__assets/_libs/mixin/a.pug':
+							'mixin leaf\n  p= label\nmixin box(label)\n  mixin show\n    p= label\n    +leaf\n  +show\n',
+					}),
+					'label is a variable of a mixin, and a mixin that does not see it reads one of the same name',
+				],
+				[
+					'an included file that extends a layout reads its own block vars',
+					page(
+						child(
+							'base',
+							"block vars\n  - var t = 'page'\nblock content\n  include /e.pug\n  +eg\n",
+						),
+						{
+							'__assets/_libs/layouts/base.pug': `block vars\n${SLOT}`,
+							'__assets/_libs/e.pug':
+								"extends /layouts/base.pug\nmixin eg\n  p= t\nblock vars\n  - var t = 'e'\nblock content\n  p c\n",
+						},
+					),
+					'the mixin eg of __assets/_libs/e.pug reads t',
+				],
+				[
+					'a mixin calls one that an include gave before its definition',
+					page(`include /mixin/m.pug\nmixin h\n  +g\n${body('+h\n')}mixin g\n  p own\n`, {
+						'__assets/_libs/mixin/m.pug': 'mixin g\n  p inc\n',
+					}),
+					'the mixin g is called before its definition and after an include',
+				],
+				[
+					'a variable that an included file computes is read after it',
+					page(body('include /part/v.pug\np= T\n'), {
+						'__assets/_libs/part/v.pug': '- var T = k\n',
+					}),
+					'T is declared by an included file',
+				],
+				[
+					'a loop hides a variable that a mixin called inside of it reads',
+					page(
+						`include /mixin/r.pug\n- var item = 'G'\n${body('each item in [1]\n  +row\np= item\n')}`,
+						{
+							'__assets/_libs/mixin/r.pug': 'mixin row\n  p= item\n',
+						},
+					),
+					'item is a variable of a loop around a call',
 				],
 				[
 					'a block comment has an interpolation',
