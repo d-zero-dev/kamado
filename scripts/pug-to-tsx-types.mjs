@@ -1,7 +1,8 @@
 /**
- * The pure parts of `pug-to-tsx.mjs` that make its output pass the type check of
- * `@d-zero/tsconfig` (strictest): types for the JavaScript that Pug code is, and the
- * declarations of what the pages use and `@types/react` does not have.
+ * The pure parts of `pug-to-tsx.mjs`: what makes its output pass the type check of
+ * `@d-zero/tsconfig` (strictest), types for the JavaScript that Pug code is and the
+ * declarations of what the pages use and `@types/react` does not have, and the check that
+ * no variable of the output hides a component (`hiddenComponent`).
  *
  * The JavaScript is changed through its syntax tree (acorn): only the places that the tree
  * names get a type, so that the text of a string or a comment is never touched.
@@ -36,6 +37,100 @@ import ts from 'typescript';
 export function isIdentifierUsed(code, name) {
 	const escaped = name.replaceAll('$', String.raw`\$`);
 	return new RegExp(`(?<![\\w$])(?<![\\w$)\\]]\\.)${escaped}(?![\\w$])`).test(code);
+}
+
+/**
+ * A component that a variable of the output hides: a tag that names a component which the
+ * module declares or imports, where a variable or a parameter of the same name is seen, is
+ * the variable to the code. A variable that only names an element (`const DynTag = ...`)
+ * hides nothing.
+ * @param {string} code - A module of TSX
+ * @returns {string | undefined} The name, if there is one
+ * @example
+ * hiddenComponent('function Item() {} const f = (Item) => <Item />;'); // 'Item'
+ * hiddenComponent('const f = (name) => { const DynTag = name; return <DynTag />; };'); // undefined
+ */
+export function hiddenComponent(code) {
+	const file = ts.createSourceFile(
+		'c.tsx',
+		code,
+		ts.ScriptTarget.Latest,
+		true,
+		ts.ScriptKind.TSX,
+	);
+	/** @type {Set<string>[]} */
+	const scopes = [];
+	/** @type {string | undefined} */
+	let hidden;
+	/**
+	 * The names that the variables of a function (or of the module) bind.
+	 * @param {ts.Node} root
+	 */
+	const bound = (root) => {
+		/** @type {Set<string>} */
+		const names = new Set();
+		/** @param {ts.Node} node */
+		const collect = (node) => {
+			// A function or a class that the code declares, but not those of the module, which
+			// are the components.
+			if (
+				(ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) &&
+				node.name &&
+				node.parent !== file
+			) {
+				names.add(node.name.text);
+			}
+			if (ts.isFunctionLike(node)) return;
+			if (
+				(ts.isVariableDeclaration(node) || ts.isBindingElement(node)) &&
+				ts.isIdentifier(node.name)
+			) {
+				names.add(node.name.text);
+			}
+			ts.forEachChild(node, collect);
+		};
+		if (ts.isFunctionLike(root)) {
+			for (const parameter of root.parameters) {
+				if (ts.isIdentifier(parameter.name)) names.add(parameter.name.text);
+				else collect(parameter.name);
+			}
+			if ('body' in root && root.body) collect(root.body);
+		} else {
+			ts.forEachChild(root, collect);
+		}
+		return names;
+	};
+	/** @param {ts.Node} node */
+	const visit = (node) => {
+		const isScope = ts.isSourceFile(node) || ts.isFunctionLike(node);
+		if (isScope) scopes.push(bound(node));
+		if (
+			(ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+			ts.isIdentifier(node.tagName)
+		) {
+			const name = node.tagName.text;
+			if (components.has(name) && scopes.some((names) => names.has(name))) {
+				hidden ??= name;
+			}
+		}
+		ts.forEachChild(node, visit);
+		if (isScope) scopes.pop();
+	};
+	/** @type {Set<string>} */
+	const components = new Set();
+	for (const statement of file.statements) {
+		if (ts.isFunctionDeclaration(statement) && statement.name) {
+			components.add(statement.name.text);
+		} else if (ts.isImportDeclaration(statement) && statement.importClause) {
+			const { name, namedBindings } = statement.importClause;
+			if (name) components.add(name.text);
+			if (namedBindings && ts.isNamedImports(namedBindings)) {
+				for (const element of namedBindings.elements) components.add(element.name.text);
+			}
+		}
+	}
+	visit(file);
+	return hidden;
 }
 
 /**
@@ -120,14 +215,70 @@ export function readNames(code) {
  */
 
 /**
+ * Whether an expression gives a number or a boolean, by how it is written.
+ * @param {any} node - An expression
+ * @returns {boolean}
+ * @example
+ * isNumberOrBoolean(acorn.parseExpressionAt('list.length + 1', 0, { ecmaVersion: 'latest' })); // true
+ */
+export function isNumberOrBoolean(node) {
+	switch (node?.type) {
+		case 'Literal': {
+			return typeof node.value === 'number' || typeof node.value === 'boolean';
+		}
+		case 'MemberExpression': {
+			return !node.computed && node.property.name === 'length';
+		}
+		case 'UpdateExpression': {
+			return true;
+		}
+		case 'UnaryExpression': {
+			return node.operator !== 'typeof' && node.operator !== 'void';
+		}
+		case 'BinaryExpression': {
+			return (
+				node.operator !== '+' ||
+				(isNumberOrBoolean(node.left) && isNumberOrBoolean(node.right))
+			);
+		}
+		case 'ConditionalExpression': {
+			return isNumberOrBoolean(node.consequent) || isNumberOrBoolean(node.alternate);
+		}
+		case 'LogicalExpression': {
+			return isNumberOrBoolean(node.left) || isNumberOrBoolean(node.right);
+		}
+		default: {
+			return false;
+		}
+	}
+}
+
+/**
+ * Whether a variable of Pug code may hold, or be used as, something else than the type that
+ * TypeScript takes from its first value: a `var` or a `let`, and a number or a boolean
+ * (`title=n`, where the type of the attribute is a string). An object, an empty list and a
+ * variable without a first value have types of their own.
+ * @param {any} init - The first value, if any
+ * @param {string} kind - `var`, `let` or `const`
+ * @returns {boolean}
+ */
+function isLoose(init, kind) {
+	if (!init || /Function|ObjectExpression/.test(init.type)) return false;
+	if (init.type === 'ArrayExpression' && init.elements.length === 0) return false;
+	return kind !== 'const' || isNumberOrBoolean(init);
+}
+
+/**
  * Where the types go in the tree of Pug code: the parameters of the functions, which
- * `noImplicitAny` refuses without a type, and (in a program) the constants that an object
- * literal initialises, which are indexed by a name known only when the page is built.
+ * `noImplicitAny` refuses without a type, and (in a program) the variables whose type is not
+ * that of their first value (see {@link isLoose}) and the constants that an object literal
+ * initialises, which are indexed by a name known only when the page is built.
  * @param {string} code - The code the tree was read from
  * @param {any} tree - A Program, or an expression
+ * @param {ReadonlySet<string>} [loose] - Variables that are `any` whatever their first value
  * @returns {Edit[]}
  */
-function typeEdits(code, tree) {
+function typeEdits(code, tree, loose = new Set()) {
 	/** @type {Edit[]} */
 	const edits = [];
 	/**
@@ -208,8 +359,23 @@ function typeEdits(code, tree) {
 				continue;
 			}
 			for (const d of node.declarations) {
+				if (
+					d.id.type === 'Identifier' &&
+					(loose.has(d.id.name) || isLoose(d.init, node.kind))
+				) {
+					insert(d.id.end, ': any');
+					continue;
+				}
 				if (d.id.type === 'Identifier' && d.init?.type === 'ObjectExpression') {
 					insert(d.id.end, ': Record<string, any>');
+				}
+				// The element type of an empty list that only another name fills is not known.
+				if (
+					d.id.type === 'Identifier' &&
+					d.init?.type === 'ArrayExpression' &&
+					d.init.elements.length === 0
+				) {
+					insert(d.id.end, ': any[]');
 				}
 			}
 		}
@@ -258,18 +424,20 @@ export function typedExpression(code, acorn) {
 
 /**
  * The statements of Pug code (plain JavaScript) with the types that `noImplicitAny` asks
- * for: those of {@link typedExpression}, and the constants that an object literal
- * initialises are `Record<string, any>` (`const a = { b: 1 }` becomes
- * `const a: Record<string, any> = { b: 1 }`).
+ * for: those of {@link typedExpression}, the constants that an object literal initialises
+ * are `Record<string, any>` (`const a = { b: 1 }` becomes
+ * `const a: Record<string, any> = { b: 1 }`), and a variable that can be assigned to again, or
+ * whose value is a number or a boolean, is `any` (`var n = 1` becomes `var n: any = 1`).
  * @param {string} code - JavaScript
  * @param {any} program - Its syntax tree (acorn)
+ * @param {ReadonlySet<string>} [loose] - Variables that are `any` whatever their first value
  * @returns {string} TypeScript
  * @example
  * typedProgram('const a = { b: 1 };', acorn.parse('const a = { b: 1 };', { ecmaVersion: 'latest' }));
  * // 'const a: Record<string, any> = { b: 1 };'
  */
-export function typedProgram(code, program) {
-	return applyEdits(code, typeEdits(code, program));
+export function typedProgram(code, program, loose) {
+	return applyEdits(code, typeEdits(code, program, loose));
 }
 
 /**
@@ -288,7 +456,8 @@ export function blockText(nodes) {
 /**
  * The module without the imports that nothing below uses: a page imports the mixins of a
  * file that it includes, and `noUnusedLocals` refuses what it does not call. A name counts
- * as used when it appears in the code below the imports (see {@link isIdentifierUsed}).
+ * as used when the code below the imports reads it (see {@link readNames}), or, in code that
+ * does not parse, when it appears there (see {@link isIdentifierUsed}).
  * Only the block of imports at the top is read (it ends at the first line that is neither
  * blank nor an import statement, so a comment above the imports leaves them as they are), a
  * statement at a time (it may take several lines), and only two forms are changed: `import { A, B as C } from '...';` and
@@ -305,10 +474,11 @@ export function blockText(nodes) {
  */
 export function pruneUnusedImports(text) {
 	const { items, rest } = splitImportBlock(text);
+	const names = readNames(rest);
 	/** @type {string[]} */
 	const tidy = [];
 	for (const item of items) {
-		const kept = item === '' ? item : pruneStatement(item, rest);
+		const kept = item === '' ? item : pruneStatement(item, rest, names);
 		if (kept === undefined) continue;
 		if (kept === '' && (tidy.length === 0 || tidy.at(-1) === '')) continue;
 		tidy.push(kept);
@@ -358,9 +528,12 @@ function splitImportBlock(text) {
  * An import statement without the names that the code does not use.
  * @param {string} statement - The import statement
  * @param {string} code - The code below the imports
+ * @param {ReadonlySet<string> | undefined} names - The names that the code reads, if it parses
  * @returns {string | undefined} The statement, or `undefined` when no name of it is used
  */
-function pruneStatement(statement, code) {
+function pruneStatement(statement, code, names) {
+	/** @param {string} name - A local name of the statement */
+	const isUsed = (name) => names?.has(name) ?? isIdentifierUsed(code, name);
 	const named = /^import\s*\{([^}]*)\}\s*from\s*('[^']*'|"[^"]*")\s*;?$/.exec(statement);
 	if (named) {
 		const specifiers = named[1]
@@ -374,7 +547,10 @@ function pruneStatement(statement, code) {
 				/^type\s+/,
 				'',
 			);
-			return !/^[\w$]+$/.test(local) || isIdentifierUsed(code, local);
+			if (!/^[\w$]+$/.test(local)) return true;
+			return specifier.startsWith('type ')
+				? isIdentifierUsed(code, local)
+				: isUsed(local);
 		});
 		if (used.length === specifiers.length) return statement;
 		return used.length > 0
@@ -382,7 +558,7 @@ function pruneStatement(statement, code) {
 			: undefined;
 	}
 	const sole = /^import\s+([\w$]+)\s+from\s*(?:'[^']*'|"[^"]*")\s*;?$/.exec(statement);
-	if (sole) return isIdentifierUsed(code, sole[1]) ? statement : undefined;
+	if (sole) return isUsed(sole[1]) ? statement : undefined;
 	return statement;
 }
 
