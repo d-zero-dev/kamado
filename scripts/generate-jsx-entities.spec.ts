@@ -20,19 +20,15 @@ describe('generate-jsx-entities', () => {
 	});
 
 	// The generator asks esbuild about each of the 2000+ names.
-	test(
-		'jsx_entities.rs is what the generator writes for the installed esbuild-v2, apart from the version in the header',
-		{ timeout: 60_000 },
-		() => {
-			const committed = readFileSync(
-				path.join(root, 'crates', 'kd_js', 'src', 'jsx_entities.rs'),
-				'utf8',
-			);
-			const version = committedVersion(committed, /^\/\/ Source: esbuild (\S+) /mu);
-			// If this fails after esbuild-v2 was changed: node scripts/generate-jsx-entities.mjs
-			expect(renderJsxEntities({ ...readSources(), version }).text).toBe(committed);
-		},
-	);
+	test('jsx_entities.rs is what the generator writes for the installed esbuild-v2, apart from the version in the header', () => {
+		const committed = readFileSync(
+			path.join(root, 'crates', 'kd_js', 'src', 'jsx_entities.rs'),
+			'utf8',
+		);
+		const version = committedVersion(committed, /^\/\/ Source: esbuild (\S+) /mu);
+		// If this fails after esbuild-v2 was changed: node scripts/generate-jsx-entities.mjs
+		expect(renderJsxEntities({ ...readSources(), version }).text).toBe(committed);
+	});
 
 	test('the table holds the names JSX decodes, and says which esbuild knows them', () => {
 		const { text, count } = renderJsxEntities({

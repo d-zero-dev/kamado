@@ -4,6 +4,8 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
+import { waitFor } from '../wait-for.test-util.js';
+
 const core = {
 	uiOpen: vi.fn<(config: string, options: string) => string>(),
 	uiPages: vi.fn<(handle: string, query: string) => string>(),
@@ -155,7 +157,7 @@ describe('ui and a hangup', () => {
 			expect(added).toHaveLength(1);
 			// The signal is not raised: the test runner listens for it too.
 			added[0]!('SIGHUP');
-			await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+			await waitFor(() => expect(exit).toHaveBeenCalledWith(0));
 			expect(core.uiClose).toHaveBeenCalledTimes(1);
 			await editor.close();
 			expect(process.listeners('SIGHUP')).toEqual(before);
@@ -174,7 +176,7 @@ describe('ui and a hangup', () => {
 				.find((listener) => !before.includes(listener))!;
 			added('SIGHUP');
 			added('SIGHUP');
-			await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+			await waitFor(() => expect(exit).toHaveBeenCalledWith(0));
 			expect(exit).not.toHaveBeenCalledWith(1);
 			await editor.close();
 		} finally {
@@ -198,7 +200,7 @@ describe('ui and a hangup', () => {
 			term('SIGTERM');
 			expect(exit).toHaveBeenNthCalledWith(1, 1);
 			// The stand-in for `exit` lets the first shutdown go on: it is waited for.
-			await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+			await waitFor(() => expect(exit).toHaveBeenCalledWith(0));
 			await editor.close();
 		} finally {
 			exit.mockRestore();

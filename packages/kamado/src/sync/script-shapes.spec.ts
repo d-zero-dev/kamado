@@ -3,8 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 
+import { waitFor } from '../wait-for.test-util.js';
 import { runScript, type Run, type ScriptLog } from './runner.js';
 
 let dir: string;
@@ -36,13 +37,11 @@ function start(
 		onLog: (log) => logs.push(log),
 	});
 	const waitForLog = async (text: string): Promise<void> => {
-		const until = Date.now() + 10_000;
-		while (!logs.some((log) => log.message.includes(text))) {
-			if (Date.now() > until) {
+		await waitFor(() => {
+			if (!logs.some((log) => log.message.includes(text))) {
 				throw new Error(`no log line with ${text}`);
 			}
-			await new Promise((resolve) => setTimeout(resolve, 10));
-		}
+		});
 	};
 	return { run, logs, waitForLog };
 }
@@ -425,7 +424,7 @@ describe('an export', () => {
 			},
 		});
 		await run.done;
-		await vi.waitFor(() => expect(told).toBe(true));
+		await waitFor(() => expect(told).toBe(true));
 		expect(await run.write(null, null)).toMatchObject({
 			kind: 'gone',
 			message: expect.stringContaining('the script ended before it was asked to write'),
@@ -449,7 +448,7 @@ describe('an export', () => {
 			},
 		});
 		await run.done;
-		await vi.waitFor(() => expect(told).toBeDefined());
+		await waitFor(() => expect(told).toBeDefined());
 		expect(told!.message).toContain('the script ended while it waited to write');
 	});
 

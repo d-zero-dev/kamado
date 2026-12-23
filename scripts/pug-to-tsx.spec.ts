@@ -306,7 +306,7 @@ describe.skipIf(!available && !process.env.CI)(
 				[path.join(repo, 'scripts', 'pug-to-tsx.mjs'), project, out],
 				{ encoding: 'utf8', stdio: 'pipe' },
 			);
-		}, 60_000);
+		});
 
 		afterAll(() => {
 			rmSync(root, { recursive: true, force: true });
@@ -786,7 +786,7 @@ describe.skipIf(!available && !process.env.CI)(
 				output = String((error as { stdout?: string }).stdout);
 			}
 			expect(output).toBe('');
-		}, 120_000);
+		});
 
 		test('fails the run when the component for a pre would take the name of a mixin', () => {
 			const project = path.join(root, 'pre-collision');
@@ -827,7 +827,7 @@ mixin box
 			expect(stdout).toContain(
 				'not converted: __assets/_libs/mixin/q.pug: the mixin foo is called in a pre, and FooPre is a mixin of the file already: write it by hand',
 			);
-		}, 60_000);
+		});
 
 		test('fails the run when the component of an extending file for a pre would take the name of a mixin', () => {
 			const project = path.join(root, 'pre-extends-collision');
@@ -868,7 +868,7 @@ block content
 			expect(stdout).toContain(
 				'not converted: __assets/_libs/component/thing.pug: the file is included in a pre, and ThingPre is a mixin of the file already: write it by hand',
 			);
-		}, 60_000);
+		});
 
 		test('does not write a file that imports one which a second conversion did not', () => {
 			const { status, said } = failedRun('pre-importer', {
@@ -1083,7 +1083,7 @@ html
 			expect(page).toContain('<input type="text" required />');
 			// `download` takes a string in the types: it stays as it was written.
 			expect(page).toContain('download="download"');
-		}, 120_000);
+		});
 
 		describe('a mixin defined inside a tag, a block or another mixin', () => {
 			const files: Record<string, string> = {
@@ -1125,7 +1125,7 @@ html
 
 			beforeAll(() => {
 				({ output, said } = convertProject('nested-mixins', files));
-			}, 60_000);
+			});
 
 			test('converts the files instead of stopping on them', () => {
 				expect(said).not.toContain('not converted');
@@ -1163,7 +1163,7 @@ html
 
 			test('passes the type check of the strictest configuration', () => {
 				expect(typeErrorsOf(output)).toBe('');
-			}, 120_000);
+			});
 		});
 
 		test('leaves out a declaration that nothing reads, and warns of one whose code may do something', () => {
@@ -1332,7 +1332,7 @@ html
 			expect(said).toContain(
 				'not converted: __assets/htdocs/index.pug: the mixin item assigns to n, which it does not declare (Pug writes it outside of the mixin): write it by hand',
 			);
-		}, 60_000);
+		});
 
 		test('fails the run when a mixin defined inside a tag assigns a name that nothing declares', () => {
 			const { status, said } = failedRun('nested-mixin-undeclared', {
@@ -1349,7 +1349,7 @@ html
 			expect(said).toContain(
 				'not converted: __assets/htdocs/index.pug: the mixin item assigns to fresh, which it does not declare (Pug writes it outside of the mixin): write it by hand',
 			);
-		}, 60_000);
+		});
 
 		test('converts a mixin defined inside a tag that assigns the variable of its own loop', () => {
 			const { output, said } = convertProject('nested-mixin-own-loop', {
@@ -1367,7 +1367,7 @@ html
 			expect(
 				readFileSync(path.join(output, '__assets/htdocs/index.tsx'), 'utf8'),
 			).toContain('function Item(');
-		}, 60_000);
+		});
 
 		test('fails the run when a loop around the call of a mixin defined inside a tag hides a name it reads', () => {
 			const { status, said } = failedRun('nested-mixin-hidden', {
@@ -1384,7 +1384,7 @@ html
 			expect(said).toContain(
 				'not converted: __assets/htdocs/index.pug: the mixin show reads item, which a loop around a call of it declares too (Pug reads the one where the mixin is defined): write it by hand',
 			);
-		}, 60_000);
+		});
 
 		test('fails the run when a mixin defined inside a tag takes the name of a component of the file', () => {
 			const { status, said } = failedRun('nested-mixin-page-name', {
@@ -1399,7 +1399,7 @@ html
 			expect(said).toContain(
 				'not converted: __assets/htdocs/index.pug: the mixin index takes the name of a component of the file (Index): write it by hand',
 			);
-		}, 60_000);
+		});
 
 		test('fails the run when a mixin defined inside a tag takes the name of a mixin of a file it includes', () => {
 			const { status, said } = failedRun('nested-mixin-imported-twin', {
@@ -1416,7 +1416,7 @@ html
 			expect(said).toContain(
 				'not converted: __assets/htdocs/index.pug: the mixin c-head is defined in the file, and a file it includes has one of the same name: write it by hand',
 			);
-		}, 60_000);
+		});
 
 		test('leaves out a mixin defined inside a tag that nothing calls, and passes the type check', () => {
 			const { output } = convertProject('nested-mixin-uncalled', {
@@ -1438,7 +1438,7 @@ html
 			expect(page).toContain('function Wrap(');
 			expect(page).toContain('<CSamplePre {...props}');
 			expect(typeErrorsOf(output)).toBe('');
-		}, 120_000);
+		});
 
 		test('leaves out a mixin that nothing calls even when the text of the page has its name', () => {
 			const { output } = convertProject('nested-mixin-name-in-text', {
@@ -1452,7 +1452,7 @@ html
 			const page = readFileSync(path.join(output, '__assets/htdocs/index.tsx'), 'utf8');
 			expect(page).not.toContain('function Card(');
 			expect(typeErrorsOf(output)).toBe('');
-		}, 120_000);
+		});
 
 		test('refuses a flag that takes a value written without "="', () => {
 			const { status, said } = failedRun(
@@ -1464,7 +1464,7 @@ html
 			expect(said).toContain(
 				'--include-comment takes its value after "=" (--include-comment=<value>)',
 			);
-		}, 60_000);
+		});
 
 		test('takes a root whose name starts with two dots inside of the project', () => {
 			const { output, said } = convertProject(
@@ -1479,7 +1479,7 @@ html
 			expect(
 				readFileSync(path.join(output, '__assets/htdocs/index.tsx'), 'utf8'),
 			).toContain('@include(/frag.html)');
-		}, 60_000);
+		});
 
 		describe('an include of a file that is not Pug, which would not follow a later edit of it', () => {
 			// The project of a site that keeps parts both in the libs and in the output.
@@ -1512,7 +1512,7 @@ html
 					'refused: __assets/htdocs/index.pug: __assets/_libs/inc.html would be copied in as it is today: name a root with --include-comment=<root>, or copy it in with --copy=__assets/_libs/inc.html',
 				);
 				expect(said).toContain('--copy=htdocs/footer.html');
-			}, 60_000);
+			});
 
 			test('fails the run for a file outside of the root', () => {
 				const said = refusedRun('refused-outside', files, [
@@ -1522,7 +1522,7 @@ html
 					'refused: __assets/htdocs/index.pug: htdocs/footer.html is not under the root of --include-comment: name a parent of both as the root, or copy it in with --copy=htdocs/footer.html',
 				);
 				expect(said).not.toContain('--copy=__assets/_libs/inc.html');
-			}, 60_000);
+			});
 
 			test('takes the project as the root of files that share no other directory', () => {
 				const { output, said } = convertProject('root-project', files, [
@@ -1533,7 +1533,7 @@ html
 				expect(said.trimEnd().split('\n').at(-1)).toBe(
 					'copies of files that are not Pug: 0',
 				);
-			}, 60_000);
+			});
 
 			test('refuses a second --include-comment, which it would drop', () => {
 				const said = refusedRun('two-roots', files, [
@@ -1541,7 +1541,7 @@ html
 					'--include-comment=htdocs',
 				]);
 				expect(said).toContain('--include-comment is given more than once');
-			}, 60_000);
+			});
 
 			test('copies what --copy names, also under the root, and counts each file once', () => {
 				const { output, said } = convertProject(
@@ -1558,7 +1558,7 @@ html
 				expect(said.trimEnd().split('\n').at(-1)).toBe(
 					'copies of files that are not Pug: 1',
 				);
-			}, 60_000);
+			});
 
 			test.each([
 				['copy-empty', '--copy=', '--copy=: name a file or a directory that exists'],
@@ -1568,13 +1568,9 @@ html
 					'--copy=__assets/nothing.html: name a file or a directory that exists',
 				],
 				['copy-space', '--copy', '--copy takes its value after "="'],
-			])(
-				'refuses a --copy that names nothing (%s)',
-				(name, flag, message) => {
-					expect(refusedRun(name, files, [flag])).toContain(message);
-				},
-				60_000,
-			);
+			])('refuses a --copy that names nothing (%s)', (name, flag, message) => {
+				expect(refusedRun(name, files, [flag])).toContain(message);
+			});
 
 			test.each([
 				['missing-file', '/nothing.html', '__assets/_libs/nothing.html'],
@@ -1591,7 +1587,6 @@ html
 						`refused: __assets/htdocs/index.pug: ${file} does not exist`,
 					);
 				},
-				60_000,
 			);
 
 			// An element whose content is read as text: the build does not expand an @include in it.
@@ -1757,7 +1752,6 @@ html
 						'copies of files that are not Pug: 1',
 					);
 				},
-				60_000,
 			);
 
 			test('writes the @include of a mixin that no text element calls, beside one that does', () => {
@@ -1779,7 +1773,7 @@ html
 						'utf8',
 					),
 				).toContain('@include(/__assets/_libs/a.txt)');
-			}, 60_000);
+			});
 
 			test.each([
 				['iframe', 'html\n\tbody\n\t\tiframe\n\t\t\tinclude /a.txt\n', {}],
@@ -1801,22 +1795,18 @@ html
 							'mixin box\n\tmixin helper\n\t\tscript\n\t\t\tblock\n\tdiv\n\t\tblock\n',
 					},
 				],
-			])(
-				'writes the @include where the build expands it (%s)',
-				(name, page, others) => {
-					const { said } = convertProject(
-						`expanded-${name}`,
-						{
-							'__assets/_libs/a.txt': 'a\n',
-							'__assets/htdocs/index.pug': page,
-							...others,
-						},
-						['--include-comment=.'],
-					);
-					expect(said).not.toContain('refused:');
-				},
-				60_000,
-			);
+			])('writes the @include where the build expands it (%s)', (name, page, others) => {
+				const { said } = convertProject(
+					`expanded-${name}`,
+					{
+						'__assets/_libs/a.txt': 'a\n',
+						'__assets/htdocs/index.pug': page,
+						...others,
+					},
+					['--include-comment=.'],
+				);
+				expect(said).not.toContain('refused:');
+			});
 
 			test('fails the run for a file that no page uses, unless --skip leaves it out', () => {
 				const source = {
@@ -1826,7 +1816,7 @@ html
 				expect(refusedRun('dead-file', source)).toContain('nothing.html does not exist');
 				const { said } = convertProject('dead-file-skipped', source, ['--skip=dead.pug']);
 				expect(said).not.toContain('refused:');
-			}, 60_000);
+			});
 
 			test('fails the run for an include with a filter, which --copy would not apply either', () => {
 				const said = refusedRun(
@@ -1840,7 +1830,7 @@ html
 				expect(said).toContain(
 					'refused: __assets/htdocs/index.pug: __assets/_libs/a.md is included with a filter (:markdown), which is not applied: write it by hand',
 				);
-			}, 60_000);
+			});
 
 			test.each([
 				['a-script', '| <script>', '| </script>'],
@@ -1858,7 +1848,6 @@ html
 					);
 					expect(said).toContain('a.html is included in an element whose content');
 				},
-				60_000,
 			);
 
 			test('writes the @include after lines of HTML that close what they open', () => {
@@ -1872,7 +1861,7 @@ html
 					['--include-comment=.'],
 				);
 				expect(said).not.toContain('refused:');
-			}, 60_000);
+			});
 
 			test.each([
 				['in-a-directory-of-the-data', '/data/sub/x.html', 'data/sub/x.html'],
@@ -1891,7 +1880,6 @@ html
 					expect(pageOf(output)).toContain(`@include(/${file})`);
 					expect(pageOf(output)).not.toContain('props.data');
 				},
-				60_000,
 			);
 
 			test('counts no copy for an empty file that no output has', () => {
@@ -1907,7 +1895,7 @@ html
 				expect(said.trimEnd().split('\n').at(-1)).toBe(
 					'copies of files that are not Pug: 0',
 				);
-			}, 60_000);
+			});
 
 			test('gives the blocks and the vars of a page to the layout of its layout', () => {
 				const { output } = convertProject('layout-chain', {
@@ -1922,7 +1910,7 @@ html
 				const read = (file: string) => readFileSync(path.join(output, file), 'utf8');
 				expect(read('__assets/_libs/none.tsx')).toContain('...(props as any).slots');
 				expect(typeErrorsOf(output)).toBe('');
-			}, 120_000);
+			});
 
 			test('names only --copy for a file outside of the project', () => {
 				mkdirSync(root, { recursive: true });
@@ -1937,13 +1925,13 @@ html
 				);
 				expect(said).toContain('--copy=../shared.html');
 				expect(said).not.toContain('name a parent');
-			}, 60_000);
+			});
 
 			test('does not say that a file is copied in by a run that writes nothing', () => {
 				const said = refusedRun('refused-with-copy', files, ['--copy=__assets/_libs']);
 				expect(said).toContain('refused:');
 				expect(said).not.toContain('is copied in,');
-			}, 60_000);
+			});
 
 			test('does not count a copy that no output has', () => {
 				const { said } = convertProject(
@@ -1958,7 +1946,7 @@ html
 				expect(said.trimEnd().split('\n').at(-1)).toBe(
 					'copies of files that are not Pug: 0',
 				);
-			}, 60_000);
+			});
 		});
 
 		test('converts a mixin defined in the branch of an else if', () => {
@@ -1979,7 +1967,7 @@ html
 			const page = readFileSync(path.join(output, '__assets/htdocs/index.tsx'), 'utf8');
 			expect(page).toContain('function Foo(');
 			expect(page).toContain('<Foo {...props}');
-		}, 60_000);
+		});
 
 		test.each([
 			['include-comment-empty', '--include-comment='],
@@ -2005,7 +1993,6 @@ html
 					),
 				).toBe(name !== 'include-comment-project');
 			},
-			60_000,
 		);
 
 		test('fails the run when a mixin defined inside a tag takes the name of another mixin of the module', () => {
@@ -2023,7 +2010,7 @@ html
 			expect(said).toContain(
 				'not converted: __assets/htdocs/index.pug: the mixin item is defined twice in the file: write it by hand',
 			);
-		}, 60_000);
+		});
 
 		describe('a mixin defined inside a tag of a file of mixins or of a page that extends a layout', () => {
 			const layout = {
@@ -2109,18 +2096,14 @@ block content
 					},
 					'__assets/htdocs/index.pug: the mixin c-b is defined in the file, and a file it includes has one of the same name: write it by hand',
 				],
-			])(
-				'fails the run (%s)',
-				(name, files, message) => {
-					const { status, said } = failedRun(
-						`nested-mixin-stop-${name.replaceAll(/\W+/g, '-')}`,
-						files,
-					);
-					expect(status).toBe(1);
-					expect(said).toContain(`not converted: ${message}`);
-				},
-				60_000,
-			);
+			])('fails the run (%s)', (name, files, message) => {
+				const { status, said } = failedRun(
+					`nested-mixin-stop-${name.replaceAll(/\W+/g, '-')}`,
+					files,
+				);
+				expect(status).toBe(1);
+				expect(said).toContain(`not converted: ${message}`);
+			});
 
 			test('leaves out the mixins that nothing calls, also one that only another left out calls', () => {
 				const { output } = convertProject('nested-mixin-uncalled-chain', {
@@ -2157,7 +2140,7 @@ block content
 				);
 				expect(index).not.toMatch(/function [UW]\(/);
 				expect(typeErrorsOf(output)).toBe('');
-			}, 120_000);
+			});
 
 			test('writes a mixin defined inside a tag that a pre calls in a file of mixins, and in a file that a pre includes', () => {
 				const { output, said } = convertProject('nested-mixin-pre', {
@@ -2194,7 +2177,7 @@ html
 				expect(text).toContain('function TPre(');
 				expect(text).toContain('<TPre {...props}');
 				expect(typeErrorsOf(output)).toBe('');
-			}, 120_000);
+			});
 		});
 
 		test('keeps and warns of a declaration whose code may do something, of each kind', () => {
@@ -2217,7 +2200,7 @@ html
 			}
 			// A function written in the code is not run where it is written: it can go.
 			expect(said).not.toContain('nothing reads fn');
-		}, 60_000);
+		});
 
 		test('takes from the props of a mixin only what is still read when a declaration goes', () => {
 			const { output } = convertProject('declarations-mixin-props', {
@@ -2235,7 +2218,7 @@ html
 			expect(mixins).not.toContain('const t ');
 			expect(mixins).not.toMatch(/\btitle\b/);
 			expect(typeErrorsOf(output)).toBe('');
-		}, 120_000);
+		});
 
 		describe('the layout of a sidecar and of a front matter', () => {
 			const layouts: Record<string, string> = {

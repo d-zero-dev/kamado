@@ -9,6 +9,8 @@ import path from 'node:path';
 import { createAdaptorServer } from '@hono/node-server';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
+import { waitFor } from '../wait-for.test-util.js';
+
 const serveRequest =
 	vi.fn<(handle: string, urlPath: string, rendererStarted: '0' | '1') => string>();
 const serveFinishRender =
@@ -574,7 +576,7 @@ describe('createApp', () => {
 			});
 
 			const waiting = app.request('/a/');
-			await vi.waitFor(() => expect(renderer.render).toHaveBeenCalled());
+			await waitFor(() => expect(renderer.render).toHaveBeenCalled());
 			await app.request('/b/');
 			const response = await waiting;
 

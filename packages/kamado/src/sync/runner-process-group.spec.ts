@@ -12,15 +12,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 
+import { waitFor } from '../wait-for.test-util.js';
 import { runScript, type Run } from './runner.js';
 
 const RUNNER = fileURLToPath(new URL('runner.ts', import.meta.url));
 const CHILD = fileURLToPath(new URL('child.ts', import.meta.url));
-
-/** Long enough for a process to be seen gone on a busy machine; a case that works takes less. */
-const GONE_WITHIN = { timeout: 10_000 };
 
 /** A process that runs a script as kamado does, so that the test can end it. */
 const HOST = `import { writeFileSync } from 'node:fs';
@@ -50,7 +48,7 @@ afterAll(() => {
 		host.kill('SIGKILL');
 	}
 	const left = marks.flatMap((mark) => [...pidsIn(`${mark}.script`), ...pidsIn(mark)]);
-	for (const pid of left.filter(isAlive)) {
+	for (const pid of aliveOf(left)) {
 		process.kill(pid, 'SIGKILL');
 	}
 	rmSync(dir, { recursive: true, force: true });
@@ -67,15 +65,25 @@ function pidsIn(file: string): number[] {
 }
 
 /**
- * Whether the pid is a process that still runs. One that ended and that nobody has reaped yet (in
- * a container whose first process does not reap) is not.
- * @param pid - The pid
+ * Those of the pids that are processes that still run. One that ended and that nobody has reaped
+ * yet (in a container whose first process does not reap) is not. It asks for all of them at once:
+ * the cases run side by side, and all of them stand still while a `ps` runs.
+ * @param pids - The pids
  */
-function isAlive(pid: number): boolean {
-	const { stdout } = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], {
-		encoding: 'utf8',
-	});
-	return /^[^Z]/u.test(stdout.trim());
+function aliveOf(pids: readonly number[]): number[] {
+	const { stdout, error } = spawnSync(
+		'ps',
+		['-o', 'pid=', '-o', 'stat=', '-p', pids.join(',')],
+		{ encoding: 'utf8' },
+	);
+	// Without a `ps` every process would look gone.
+	if (error !== undefined) {
+		throw error;
+	}
+	const alive = new Set(
+		Array.from(stdout.matchAll(/^[ \t]*(\d+)[ \t]+[^Z\s]/gmu), ([, pid]) => Number(pid)),
+	);
+	return pids.filter((pid) => alive.has(pid));
 }
 
 let count = 0;
@@ -126,7 +134,7 @@ function start(body: string) {
  * @param file - The file
  */
 async function written(file: string): Promise<void> {
-	await vi.waitFor(() => expect(existsSync(file)).toBe(true), GONE_WITHIN);
+	await waitFor(() => expect(existsSync(file)).toBe(true));
 }
 
 /**
@@ -136,7 +144,7 @@ async function written(file: string): Promise<void> {
 async function allGone(mark: string): Promise<void> {
 	const pids = [...pidsIn(`${mark}.script`), ...pidsIn(mark)];
 	expect(pids).toHaveLength(3);
-	await vi.waitFor(() => expect(pids.filter(isAlive)).toEqual([]), GONE_WITHIN);
+	await waitFor(() => expect(aliveOf(pids)).toEqual([]));
 }
 
 /** An export whose `read` starts a process and returns, and whose `write` does nothing. */
@@ -260,7 +268,7 @@ describe.concurrent('what a script started, when the run ends', () => {
 		expect(await run.done).toMatchObject({ kind: 'failed' });
 		const held = pidsIn(mark);
 		expect(held).toHaveLength(1);
-		await vi.waitFor(() => expect(held.filter(isAlive)).toEqual([]), GONE_WITHIN);
+		await waitFor(() => expect(aliveOf(held)).toEqual([]));
 	});
 
 	test('is left running when the script started it in a group of its own (detached)', async () => {
@@ -270,10 +278,10 @@ describe.concurrent('what a script started, when the run ends', () => {
 		expect(await run.done).toMatchObject({ kind: 'result' });
 		const script = pidsIn(`${mark}.script`);
 		expect(script).toHaveLength(1);
-		await vi.waitFor(() => expect(script.filter(isAlive)).toEqual([]), GONE_WITHIN);
+		await waitFor(() => expect(aliveOf(script)).toEqual([]));
 		const started = pidsIn(mark);
 		expect(started).toHaveLength(2);
-		expect(started.filter(isAlive)).toEqual(started);
+		expect(aliveOf(started)).toEqual(started);
 	});
 });
 
@@ -387,11 +395,8 @@ describe.concurrent('what a script started, when kamado goes without stopping it
 			'{ read: async () => { await never(); } }',
 			'process.exit(0);',
 		);
-		await vi.waitFor(() => expect(pidsIn(`${mark}.script`)).toHaveLength(1), GONE_WITHIN);
-		await vi.waitFor(
-			() => expect(pidsIn(`${mark}.script`).filter(isAlive)).toEqual([]),
-			GONE_WITHIN,
-		);
+		await waitFor(() => expect(pidsIn(`${mark}.script`)).toHaveLength(1));
+		await waitFor(() => expect(aliveOf(pidsIn(`${mark}.script`))).toEqual([]));
 	});
 
 	test('includes a script that had not started when kamado went', async () => {
@@ -402,7 +407,7 @@ describe.concurrent('what a script started, when kamado goes without stopping it
 		expect(code).toBe(0);
 		const child = pidsIn(`${mark}.pid`);
 		expect(child).toHaveLength(1);
-		await vi.waitFor(() => expect(child.filter(isAlive)).toEqual([]), GONE_WITHIN);
+		await waitFor(() => expect(aliveOf(child)).toEqual([]));
 	});
 
 	test('is stopped when the channel closes a while before kamado is gone', async () => {

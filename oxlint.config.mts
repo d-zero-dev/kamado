@@ -70,7 +70,7 @@ viewerReactRules['react/exhaustive-deps'] = 'warn';
 
 export default {
 	...config,
-	jsPlugins: ['@d-zero/oxlint-plugin'],
+	jsPlugins: ['@d-zero/oxlint-plugin', './scripts/oxlint-plugin.mjs'],
 	rules: {
 		...config.rules,
 		// The types live in TypeScript; do not make JSDoc restate them.
@@ -119,6 +119,20 @@ export default {
 				'typescript/require-await': 'off',
 				// The callbacks of a test are not documented one by one.
 				'jsdoc/require-param': 'off',
+				// These give up after 1 s, which a loaded machine takes longer than.
+				'no-restricted-properties': [
+					'error',
+					...[
+						['vi', 'waitFor'],
+						['vi', 'waitUntil'],
+						['expect', 'poll'],
+					].map(([object, property]) => ({
+						object,
+						property,
+						message: 'Use `waitFor` of packages/kamado/src/wait-for.test-util.ts.',
+					})),
+				],
+				'repo/no-test-timeout': 'error',
 			},
 		},
 		{

@@ -80,7 +80,7 @@ describe.skipIf(!available)('the type of html() on a TSX file', () => {
 				include: ['check.tsx'],
 			}),
 		);
-	}, 60_000);
+	});
 
 	afterAll(() => {
 		rmSync(root, { recursive: true, force: true });
@@ -91,7 +91,7 @@ describe.skipIf(!available)('the type of html() on a TSX file', () => {
 export const page = (text: string) => <div>{html(text)}<footer>end</footer></div>;
 `);
 		expect(result).toEqual({ ok: true, output: '' });
-	}, 120_000);
+	});
 
 	test('is what makes a Markup acceptable: a Markup itself is not a child', () => {
 		const result = compile(`import { Markup } from 'kamado/jsx';
@@ -100,5 +100,5 @@ export const page = <div>{new Markup('x')}</div>;
 		expect(result.ok).toBe(false);
 		// The code and the name of the type: the rest of the message follows the compiler.
 		expect(result.output).toMatch(/check\.tsx.*TS2322.*'Markup'/);
-	}, 120_000);
+	});
 });

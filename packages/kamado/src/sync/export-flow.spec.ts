@@ -7,6 +7,7 @@ import path from 'node:path';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 
+import { waitFor } from '../wait-for.test-util.js';
 import { summaryText, syncCommand, type SyncCommandContext } from './command.js';
 import { allPages } from './compare.js';
 import { createSyncController } from './controller.js';
@@ -97,13 +98,11 @@ function marker(): { file: string; code: string } {
  * @param condition - What to wait for
  */
 async function until(condition: () => boolean): Promise<void> {
-	const stop = Date.now() + 10_000;
-	while (!condition()) {
-		if (Date.now() > stop) {
+	await waitFor(() => {
+		if (!condition()) {
 			throw new Error('timed out');
 		}
-		await new Promise((resolve) => setTimeout(resolve, 10));
-	}
+	});
 }
 
 /**
@@ -137,18 +136,15 @@ function pidsOf(file: string): number[] {
 async function expectStopped(file: string, nth = 0): Promise<void> {
 	const pid = pidsOf(file)[nth]!;
 	expect(pid).toBeGreaterThan(0);
-	await vi.waitFor(
-		() => {
-			let code: string | undefined;
-			try {
-				process.kill(pid, 0);
-			} catch (error) {
-				code = (error as NodeJS.ErrnoException).code;
-			}
-			expect(code).toBe('ESRCH');
-		},
-		{ timeout: 10_000, interval: 25 },
-	);
+	await waitFor(() => {
+		let code: string | undefined;
+		try {
+			process.kill(pid, 0);
+		} catch (error) {
+			code = (error as NodeJS.ErrnoException).code;
+		}
+		expect(code).toBe('ESRCH');
+	});
 }
 
 /**
@@ -465,7 +461,8 @@ describe('an export through the controller of the screen', () => {
 	});
 
 	test('a cancel while it writes says that what is outside may be half written', async () => {
-		const sync = controllerOf(script(SLOW_WRITE('')));
+		// It does not end by itself: the cancel cannot come too late.
+		const sync = controllerOf(script(SLOW_WRITE('await new Promise(() => {});')));
 		const started = sync.run('out');
 		if (!started.ok) {
 			throw new Error('not started');

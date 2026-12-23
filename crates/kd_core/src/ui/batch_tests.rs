@@ -2815,14 +2815,11 @@ fn the_check_of_edits_that_exclude_each_other_is_not_the_product_of_the_pages_th
 		})
 		.collect();
 	let mut errors = Vec::new();
-	let started = std::time::Instant::now();
+	counters::reset();
 	overlaps(&items, &mut errors);
-	let took = started.elapsed();
 	assert!(errors.is_empty());
-	assert!(
-		took < std::time::Duration::from_secs(2),
-		"{n} deletes took {took:?} to check"
-	);
+	// Each page that goes looks at its own edit, not at every edit.
+	assert_eq!(counters::get("overlap-look"), n as u64);
 }
 
 fn urls_in_order(rows: &Value) -> Vec<String> {

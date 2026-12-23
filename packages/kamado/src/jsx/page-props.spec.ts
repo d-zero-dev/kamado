@@ -85,7 +85,7 @@ declare module 'kamado/jsx' {
 }
 `,
 		);
-	}, 60_000);
+	});
 
 	afterAll(() => {
 		rmSync(root, { recursive: true, force: true });
@@ -119,7 +119,7 @@ export function Layout({ content, breadcrumbs }: LayoutProps) {
 }
 `);
 		expect(result).toEqual({ ok: true, output: '' });
-	}, 120_000);
+	});
 
 	test('accepts basePathOf and <html static>', () => {
 		const result = compile(`import { basePathOf } from 'kamado/jsx';
@@ -129,7 +129,7 @@ export const path = basePathOf('https://example.com/sub/');
 export const page = <html static lang="ja"><body /></html>;
 `);
 		expect(result).toEqual({ ok: true, output: '' });
-	}, 120_000);
+	});
 
 	test('rejects a Date for page.date', () => {
 		const result = compile(`import type { PageEntry } from 'kamado/jsx';
@@ -140,5 +140,5 @@ export function bad(page: PageEntry): Date {
 `);
 		expect(result.ok).toBe(false);
 		expect(result.output).toMatch(/check\.tsx.*TS2322/);
-	}, 120_000);
+	});
 });

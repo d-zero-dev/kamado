@@ -4,6 +4,8 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
+import { waitFor } from '../wait-for.test-util.js';
+
 const escape = String.fromCodePoint(27);
 
 const { uiClose, closeServer } = vi.hoisted(() => ({
@@ -82,7 +84,7 @@ test('spells out the control characters of the error of stopping', async () => {
 
 	stop!();
 
-	await vi.waitFor(() => {
+	await waitFor(() => {
 		expect(exit).toHaveBeenCalled();
 	});
 	expect(output()).toContain('closing \\x1B[2J');

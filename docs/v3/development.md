@@ -300,6 +300,24 @@ yarn vitest run packages/@kamado-io/oxlint    # ルールのspecと、実際のo
 
 手作業で公開したバージョンにはprovenanceが付かない（npmがprovenanceを付けるのは、CIのOIDCで公開したときだけである）。次のバージョンからは、Release PRをマージすると、同じワークフローがprovenance付きで公開する。
 
+## テストの時間の制限
+
+`yarn test`（Vitest）のテストとフックの制限は、すべて`vitest.config.ts`の10分である。`vitest`を直接起動しても同じになる。この制限は、終わらないテストを止めるためにあり、遅いテストを見つけるためのものではない。
+
+テストやフックに個別の制限は書かない（lintがerrorにする）。負荷の高いマシンでは、重いテストに限らず、どのテストも長く止まることがある（ふだん0.2秒のテストが207秒かかった例がある）。そのため、所要時間に合わせた制限を付けても、必要な長さは予測できない。SAP HANAの約700件のシステムテストを調べた研究でも、負荷などで起きる時間切れのうち、テストごとに最適化した制限で防げたのは80%で、全体で1つの長い制限では99.5%だった（[Berndt et al., ICSE-SEIP 2024](https://arxiv.org/abs/2402.05223)）。
+
+何かが起きるのを待つ処理には、`waitFor`を使う（「lint」を参照）。待ちの失敗は、テストの制限を待たずに30秒で報告される。操作が決まった時間内に間に合うことを、テストの前提にしない。たとえば処理の途中で取り消すテストには、数百ミリ秒で終わる処理ではなく、取り消されるまで終わらない処理を使う。
+
+製品が`git`の応答を待つ時間（`kamado ui`のヘッダーは2秒、差分は10秒など）も、負荷の高いマシンでは超えることがある。そのため、`vitest.config.ts`が環境変数`KAMADO_GIT_TIMEOUT_MS`（`packages/kamado/src/git-timeout.ts`）で、Vitestのすべてのテストの待ち時間を10分にしている。`node --test`で実行する`crates/kd_napi/check/*.check.mjs`は`vitest.config.ts`を読み込まないので、製品の既定の時間で動く。負荷の高いマシンで実行するときは、この環境変数をミリ秒で指定する。製品の既定の時間を検査するテストでは、`vi.stubEnv('KAMADO_GIT_TIMEOUT_MS', '')`で元に戻す。
+
+Vitestがワーカー（テストファイルを実行するプロセス）の起動を待つ時間は、Vitestのソースに固定された60秒と90秒で、設定では変えられない。負荷がとても高いと、起動が間に合わなかったファイルが`Failed to start forks worker`で失敗する。これは`vitest.config.ts`の制限とは別の時間切れで、そのファイルのテストは1件も実行されていない。負荷を下げてから実行し直す。
+
+Rustのテストでも、処理が遅くないことを実時間では検査しない。負荷の高いマシンでは、ふだん1秒以内に終わるテストが40秒以上かかることがある。上限を広げると、遅い実装に戻っても成功してしまう。代わりに、同じ処理を何回したかを`counters`（`kd_core`の`ui.rs`と、`kd_html`・`kd_jsonc`・`kd_css`の`counters.rs`。テスト以外のビルドでは何もしない）で数え、入力の大きさから決まる回数と比べる。例外は`crates/kd_css/tests/units.rs`の2件で、極端に遅くないことだけを10分の上限で検査する。1件は、`tests/`から回数が見えないので、回数を`src/merge.rs`のテストが検査する。もう1件（深い入れ子など）は、性質の異なる10種類の入力をまとめて試し、数える処理を1つに決められない。
+
+CIのテストのジョブ（`test.yml`の`test`）は、全体で60分を超えると打ち切る。止まるテストが複数あっても、ランナーを長く占有しないためである。
+
+負荷は、macOSでは`taskpolicy -b yarn test`（CPUとディスクの割り当てを絞る低い優先度）で再現できる。
+
 ## 必須チェック`ci-ok`
 
 `.github/workflows/test.yml`の`ci-ok`は、`needs`のジョブの`test`が`success`で、`commit-check`が`success`か、PR以外のイベントでの`skipped`のときだけ成功する。`commit-check`はPRでだけ実行するので、merge queueと`sync/**`では`skipped`になる。`needs`に条件付きのジョブを足すときは、スクリプトの`skipped`を許す例外にも足す。ランナーが割り当てられずに実行されなかったジョブは、`needs.*.result`の`failure`/`cancelled`に現れないことがあるので、この実行のジョブの`conclusion`もAPIで読む。ジョブidで照合するので、`needs`のジョブには`name:`・matrix・`uses:`を付けない。`lines-check`（単独で必須チェック）と`ci-ok`以外のジョブは、すべて`needs`に入れる（specが検査する）。`scripts/ci-ok.spec.ts`がこのスクリプトを`bash`と`jq`で実行するので、`yarn test`には`jq`が必要である。
@@ -310,6 +328,8 @@ yarn vitest run packages/@kamado-io/oxlint    # ルールのspecと、実際のo
 
 - 型情報つきのoxlint: `lib/*.d.ts`などの宣言を読み込むので、`yarn build`のあとに実行する。pre-commitのoxlintは型情報なしで実行されるので、型情報を使うルールの違反はCIで初めて報告される。
 - `oxlint --disable-nested-config`: `packages/@kamado-io/oxlint/fixtures/app/`には、`.oxlintrc.json`と`oxlint.config.mts`の両方がある（どちらでも同じ報告になることを`oxlint.spec.ts`で検証するため）。oxlintは1つのディレクトリに両方あると設定の読み込みで失敗するので、ルートのlintでは入れ子の設定を探索しない。対象外の指定は`oxlint.config.mts`の`ignorePatterns`に書く。
+- 待ち時間（`no-restricted-properties`。specと`*.test-util.ts`）: `vi.waitFor`・`vi.waitUntil`・`expect.poll`はerrorにする。どれも1秒で打ち切られ、負荷の高いマシンでは失敗するためである。何かが起きるのを待つときは、`packages/kamado/src/wait-for.test-util.ts`の`waitFor`（10ミリ秒ごとに調べ、最長30秒待つ）を使う。
+- `repo/no-test-timeout`（`scripts/oxlint-plugin.mjs`。specと`*.test-util.ts`）: テストやフックに書いた個別の制限（最後の引数、オプションの`timeout`、`vi.setConfig`の`testTimeout`と`hookTimeout`）をerrorにする。同じファイルの定数に書いたオプションも調べる。`vitest`から別の名前で`import`した関数と、ほかのファイルのオプションは調べない。理由は「テストの時間の制限」を参照。`scripts/oxlint-plugin.mjs`は、このリポジトリだけで使うoxlintのルールを置くファイルである。
 - `@d-zero/no-click-event`: ボタンのクリックの処理には`command`/`commandfor`（Invoker Commands API）を使い、`onClick`・`addEventListener('click')`は書かない。リポジトリ全体でerrorにしている。`kamado ui`の画面（`packages/kamado/client`）のmarkuplintでも、`security/no-event-handler-attr`を`click`だけに絞って同じことを検査する（`.markuplintrc.json`）。`onChange`・`onKeyDown`などその他のイベントは許可する。markuplintのReactの仕様に属性として定義されていないイベント（`onDoubleClick`・`onPointer*`）は、`no-unknown-attr`の`allowAttrs`に挙げてある。新しいイベントを使うときは、`allowAttrs`に足す。
 - markuplint: 対象は`packages/kamado/client`である。`@d-zero/markuplint-config`の`index`はclassの命名（`l-`/`p-`/`c-`）を含むので、`base`と`jsx`だけをextendsする。`index.html`はReactがコンポーネントを描画する先のHTMLで、`h1`は`app.tsx`が描画するので、`a11y/required-h1`をこの1ファイルだけ無効にしてある。ポインタ専用のボタン（`aria-hidden="true"`と`tabIndex={-1}`。`grid-row.tsx`の`cell-hit`と`check`）は、設計上、支援技術に公開しないので、`a11y/wai-aria/interaction-in-hidden`をその形のボタンだけ無効にしてある（`nodeRules`）。設定ファイルはJSONでコメントを書けないので、理由をここに書く。
 - stylelint: 対象は`packages/**/*.css`である（現在は`kamado ui`の`style.css`だけ）。`@d-zero/stylelint-config`の`base`と`order`をextendsする。`base`はルートの`stylelint.base.mjs`を経由して読み込み、インストール済みのstylelintにないルール（`declaration-block-single-line-max-declarations`）を1つ除いている。`base`では、論理プロパティ（`margin-inline-start`、`inset-block-start`など）と個別のtransformプロパティ（`translate`、`rotate`）の使用が必須になる。`values`（`display`・`flex`・`z-index`・単位の表記）と`name`（classの命名）は入れていない。

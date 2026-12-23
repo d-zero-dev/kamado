@@ -9,7 +9,7 @@
 	"scripts": {
 		"build": "lerna run build",
 		"dev": "lerna run dev",
-		"test": "vitest run --test-timeout 60000 --hook-timeout 60000",
+		"test": "vitest run",
 		"lint": "run-s lint:oxlint lint:stylelint lint:markuplint lint:oxfmt lint:textlint lint:rustfmt lint:clippy",
 		"lint:check": "run-s lint:oxlint:check lint:stylelint:check lint:markuplint:check lint:oxfmt:check lint:textlint:check lint:rustfmt:check lint:clippy",
 		"lint:oxlint": "oxlint --type-aware --disable-nested-config --fix .",

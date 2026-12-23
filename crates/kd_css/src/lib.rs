@@ -24,6 +24,7 @@
 //! components. `calc()` constants are folded (see [`calc`]).
 
 mod color_table;
+mod counters;
 mod property_table;
 
 pub mod calc;

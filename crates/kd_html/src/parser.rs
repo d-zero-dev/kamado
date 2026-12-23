@@ -24,6 +24,7 @@
 //! implied `<tbody>`), is kept on purpose: it is what the existing sites'
 //! output was generated with.
 
+use crate::counters;
 use crate::dom::{Attr, Doctype, Document, Element, NodeId, ROOT};
 use crate::entities::{self, Context};
 
@@ -738,6 +739,7 @@ impl<'a> Machine<'a> {
 				Some(_) => {}
 			}
 		}
+		counters::bump("pi-end-search");
 		let found = find_subslice(&self.buf[start as usize..], b"?>").map(|p| start + p as isize);
 		self.pi_search = Some((start, found));
 		found

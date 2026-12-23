@@ -9,6 +9,8 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
+import { waitFor } from '../wait-for.test-util.js';
+
 const core = {
 	uiOpen: vi.fn<(config: string, options: string) => string>(),
 	uiServer: vi.fn<(handle: string) => string>(),
@@ -94,7 +96,7 @@ describe('ui and a hangup while a sync runs', () => {
 				body: JSON.stringify({ name: 'hang' }),
 			});
 			expect(started.status).toBe(202);
-			await vi.waitFor(() => expect(existsSync(mark)).toBe(true), { timeout: 10_000 });
+			await waitFor(() => expect(existsSync(mark)).toBe(true));
 			const pid = Number(readFileSync(mark, 'utf8'));
 			expect(pid).toBeGreaterThan(0);
 
@@ -106,10 +108,8 @@ describe('ui and a hangup while a sync runs', () => {
 				listener('SIGHUP');
 			}
 
-			await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow('ESRCH'), {
-				timeout: 10_000,
-			});
-			await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+			await waitFor(() => expect(() => process.kill(pid, 0)).toThrow('ESRCH'));
+			await waitFor(() => expect(exit).toHaveBeenCalledWith(0));
 			await editor.close();
 		} finally {
 			exit.mockRestore();

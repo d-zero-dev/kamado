@@ -1,5 +1,7 @@
 import { beforeEach, expect, test, vi } from 'vitest';
 
+import { waitFor } from '../wait-for.test-util.js';
+
 const escape = String.fromCodePoint(27);
 
 const { listen, closeServer, closeRenderer } = vi.hoisted(() => ({
@@ -121,7 +123,7 @@ test('spells them out of the error of stopping', async () => {
 
 	stop!();
 
-	await vi.waitFor(() => {
+	await waitFor(() => {
 		expect(exit).toHaveBeenCalled();
 	});
 	expect(output).toContain('closing \\x1B[2J');
