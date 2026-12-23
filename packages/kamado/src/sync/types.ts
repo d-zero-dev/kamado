@@ -166,6 +166,11 @@ export interface SyncExport {
 /**
  * A script of `ui.syncFunctions`: the default export of its module. With `write` it writes out
  * (the site to the outside data); without it, it imports (the outside data to the site).
+ *
+ * It runs in a process that leads a process group of its own. When the sync ends, or kamado does,
+ * the group is stopped with `SIGKILL`, the processes the script started in it too: one that is to
+ * run on is started `detached`. The process has no controlling terminal, so it cannot ask on
+ * `/dev/tty`.
  * @example
  * ```ts
  * import type { SyncScript } from 'kamado';
@@ -303,7 +308,9 @@ export interface SyncOutcome {
  * Options of `sync()`.
  * @example
  * ```ts
- * const options: SyncOptions = { yes: true, write: (text) => process.stderr.write(text) };
+ * const stop = new AbortController();
+ * process.once('SIGINT', () => stop.abort());
+ * const options: SyncOptions = { yes: true, signal: stop.signal };
  * ```
  */
 export interface SyncOptions {
@@ -323,4 +330,12 @@ export interface SyncOptions {
 	 * `[info] message` (the type in brackets), with its newline.
 	 */
 	readonly write?: (text: string) => void;
+	/**
+	 * Aborting it cancels the sync: the script and what it started are stopped (`SIGKILL`), and
+	 * `sync()` rejects with a `SyncError` of `kind` `cancelled` (`phase` is `write` when the script
+	 * was writing, so what is outside may be half written). Changes already applied stay. The script
+	 * is not in the foreground group of the terminal, so Ctrl-C does not reach it: a program that
+	 * handles `SIGINT` and runs on needs this to stop it.
+	 */
+	readonly signal?: AbortSignal;
 }

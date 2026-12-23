@@ -74,11 +74,13 @@ node --test crates/kd_napi/check/load.check.mjs
 
 - 次の各部分は、それぞれの`*.spec.ts`で検証する。
   - 差分（`packages/kamado/src/sync/diff.ts`）
-  - 子プロセス（`runner.ts`。IPCを閉じた子プロセスを停止することは`runner-closed-channel.spec.ts`）
+  - 子プロセス（`runner.ts`。IPCを閉じた子プロセスを停止することは`runner-closed-channel.spec.ts`、スクリプトが起動したプロセスも停止することは`runner-process-group.spec.ts`。`kamado`自体が終了する場合は、`runScript`を別のプロセスで実行して確かめる）
   - 未コミットの確認（`unsaved.ts`。実際のgitを使う）
   - 処理の流れ（`session.ts`）
   - 画面向けのサーバーの処理（`controller.ts`、`ui/app.ts`の`/api/sync...`）
   - CLI（`command.ts`。`--out`のファイルの書き込みは`out-file.spec.ts`）
+  - `sync()`の`signal`による中止（`sync.ts`）: `sync-signal.spec.ts`
+  - 画面の端末を閉じたとき（SIGHUP）に、実行中のスクリプトが停止すること（`ui/start.ts`）: `ui/start-hangup-sync.spec.ts`
 - 範囲（`select`）と書き出しの差分（`compare.ts`）: `compare.spec.ts`
 - スクリプトの形式と、書き出しのライフサイクル（確認のあいだ終了せずに待機する子プロセス、`write`の失敗とキャンセル）: `script-shapes.spec.ts`
 - 書き出しの流れ（`session.ts`・`controller.ts`・`command.ts`）: `export-flow.spec.ts`
@@ -125,6 +127,12 @@ node --test crates/kd_napi/check/load.check.mjs
   - 差分の確認の「キャンセル」では、確認を表示せずにダイアログがただちに閉じ、待機していた子プロセスが停止する。実行中の「キャンセル」では確認を表示する。
 
 `kamado sync <name>`は、端末がある場合、端末がない場合、`--yes`を付けた場合の3通りで実行する。
+
+シグナルで止めたときの`cli.ts`の動作（質問の中止と終了コード、閉じた端末やパイプの読み手への書き込みの失敗）は、`yarn build`のあとに`node --test crates/kd_napi/check/sync-signals.check.mjs`を実行し、実際のアドオンとCLIを通して確かめる。このテストの端末は作り物なので、端末を閉じたときに固まらないことは、実際の端末でしか確かめられない。`cli.ts`の起動の処理かシグナルの処理を変えたら、終わらない`read`のスクリプトと差分を返すスクリプトを用意する。次の場面で端末のウィンドウを閉じて、`ps`で`kamado`とスクリプトのプロセスが残っていないことを確かめる。
+
+- `kamado sync`でスクリプトの実行中（出力を`2>&1 | cat`に渡した場合も）
+- `kamado sync`の`[y/N]`の質問中
+- `kamado ui`で同期の実行中
 
 10万ページの計測には、front matterだけのHTMLを100個ずつのディレクトリに置いたサイトを使えばよい（`benchmarks`の生成器は使わない）。一覧の取得（`uiSyncPages`）が約0.1秒、スクリプトに`pages`を渡して戻り値を受け取る処理が約0.5秒、差分が約0.6秒になる。編集できないキーの取得（`uiSyncLocked`）は、10万件で約25秒かかる。ただし取得するのはキーを書き換えるページだけなので、1,000ページを変えるなら全体で2〜3秒になる。
 

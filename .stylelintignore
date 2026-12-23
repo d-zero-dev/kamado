@@ -1,0 +1,4 @@
+# #636 が直ったら、このファイルを削除して元に戻す。
+# stylelint 18 で削除されたルールを @d-zero/stylelint-config が設定していて、"Unknown rule" で
+# 失敗する（ルールを null にしても消えない）ため、一時的に stylelint の対象から外している。
+packages/kamado/client/src/style.css

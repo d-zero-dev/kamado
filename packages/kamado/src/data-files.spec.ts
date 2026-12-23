@@ -11,7 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { DataFiles, RETRY_AFTER_FAILURE_MS } from './data-files.js';
 import { stampOf } from './data-stamp.js';
@@ -374,7 +374,9 @@ describe('the dev server', () => {
 		runs = [];
 
 		const early = files.refresh();
-		await new Promise((resolve) => setTimeout(resolve, 5));
+		// The first run is going once it was asked for: a release before that does nothing, and
+		// `early` would never settle.
+		await vi.waitFor(() => expect(runs).toEqual(['a']), { timeout: 30_000 });
 		const late = files.refresh();
 		release();
 		await early;

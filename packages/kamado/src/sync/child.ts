@@ -17,15 +17,25 @@
  * It does not say in which phase a failure happened (before the result, or while writing): the
  * parent knows which of the two it was waiting for.
  *
+ * It leads a process group of its own, which holds what the script started. `runner.ts` stops the
+ * group. When kamado goes without doing so (it was killed, or ended by a signal it had no handler
+ * for), this process stops the group itself, whatever the script is doing: a thread of its own
+ * looks for kamado, because a script that keeps this one (`execSync`, a long computation) keeps
+ * the `disconnect` from being heard.
+ *
  * It imports nothing of the package, so that it runs as it is (by `node child.ts` where Node strips
  * types, which is how the specs run it) as well as compiled.
  */
+import { Worker } from 'node:worker_threads';
+
 interface RunMessage {
 	readonly type: 'run';
 	/** The `file:` URL of the module of the script. */
 	readonly script: string;
 	readonly pages: readonly unknown[];
 	readonly inputDir: string;
+	/** The pid of the process that forked this one; absent from anything but `runner.ts`. */
+	readonly parentPid?: number;
 }
 
 interface WriteMessage {
@@ -92,15 +102,79 @@ function fail(error: unknown): void {
 process.on('uncaughtException', fail);
 process.on('unhandledRejection', fail);
 
-// The parent went away while this process waited to be asked to write: nobody is left to ask.
+/** The process that started this one; kamado says its pid in `run`. */
+let parentPid = process.ppid;
+/** The thread that looks for kamado, from the time a script is run. */
+let watcher: Worker | undefined;
+
+/** How often the thread looks whether kamado is still the parent. */
+const WATCH_EVERY_MS = 100;
+
+/**
+ * Kills the process group this process leads: itself, and what the script started. It returns only
+ * when this process leads none: `runner.ts` makes it lead one, anything else that forks it may not.
+ * @throws {Error} when the group cannot be signalled for another reason than that there is none
+ */
+function stopGroup(): void {
+	try {
+		process.kill(-process.pid, 'SIGKILL');
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+			throw error;
+		}
+	}
+}
+
+/**
+ * Starts the thread that stops the group once kamado is not the parent any more.
+ * @param kamado - The pid of kamado
+ * @returns The thread, which does not keep the process of a script that has ended
+ */
+function watch(kamado: number): Worker {
+	// What `stopGroup` does, as the text of the thread: it then runs both where this file is run
+	// as it is and where it is compiled.
+	const thread = new Worker(
+		`const { workerData } = require('node:worker_threads');
+const timer = setInterval(() => {
+	if (process.ppid === workerData) return;
+	try {
+		process.kill(-process.pid, 'SIGKILL');
+	} catch (error) {
+		if (error.code !== 'ESRCH') throw error;
+		clearInterval(timer);
+	}
+}, ${WATCH_EVERY_MS});`,
+		{ eval: true, workerData: kamado },
+	);
+	thread.unref();
+	return thread;
+}
+
+// The channel closed: kamado is gone, or one of the two ends was closed by hand.
 process.on('disconnect', () => {
 	if (waiting !== undefined && !writing) {
+		// An export that waits has nothing left to do. Its group goes with it: kamado would stop it
+		// on seeing this process leave, and there may be no kamado to see that.
+		stopGroup();
 		process.exit(0);
+	}
+	// The process stays until the thread finds kamado gone, or kamado stops it. The kernel closes
+	// the channel of a dying process before it hands its children over, and a script with nothing
+	// left to wait for would end in between and leave what it started.
+	watcher?.ref();
+});
+
+// The script ended by itself after kamado went, before the thread looked.
+process.on('exit', () => {
+	if (process.ppid !== parentPid) {
+		stopGroup();
 	}
 });
 
 process.on('message', (message: RunMessage | WriteMessage) => {
 	if (message?.type === 'run') {
+		parentPid = message.parentPid ?? parentPid;
+		watcher = watch(parentPid);
 		void run(message);
 	} else if (message?.type === 'write') {
 		void write(message);

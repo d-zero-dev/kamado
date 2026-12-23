@@ -7,6 +7,7 @@ import { parseArgs, styleText } from 'node:util';
 
 import { buildFrom } from './build-from.js';
 import { checkCommandArguments } from './cli-arguments.js';
+import { ignoreClosedTerminal } from './closed-terminal.js';
 import { parseJobs } from './jobs.js';
 import { pagesCommand } from './pages-command.js';
 import { start } from './server/start.js';
@@ -16,6 +17,12 @@ import { showControls, showControlsByLine } from './sync/terminal.js';
 import { uiCommand } from './ui/command.js';
 import { settingsCommand } from './ui/settings-command.js';
 import { defaultSettingsFile } from './ui/settings.js';
+
+/**
+ * How long a question whose input ended waits for the hangup that ended it. The hangup of a closed
+ * terminal comes within milliseconds; nobody sees the wait, as there is no terminal left.
+ */
+const HANGUP_WAIT_MS = 1000;
 
 const USAGE = `Usage:
   kamado build [globs...] [--incremental] [--force] [--skip-unchanged] [--verify-deps]
@@ -107,6 +114,10 @@ async function runSyncCommand(
 	values: { config?: string; 'cache-dir'?: string; yes?: boolean; out?: string },
 ): Promise<number> {
 	const interactive = process.stdin.isTTY && process.stderr.isTTY;
+	let stopping = false;
+	ignoreClosedTerminal([process.stdout, process.stderr], () => stopping);
+	// Cancels the question that waits for an answer: a signal does not end it by itself.
+	let asking: AbortController | undefined;
 	return await syncCommand(
 		rest,
 		{
@@ -123,16 +134,37 @@ async function runSyncCommand(
 			resolveConfig: () => resolveConfig(values.config),
 			write: (text) => process.stderr.write(text),
 			interactive,
+			onStop: () => {
+				if (!stopping) {
+					// A closed terminal can say it twice (zsh does, to its jobs). The second one must
+					// not end kamado by itself once the command has taken its own listener off.
+					process.on('SIGHUP', () => {});
+				}
+				stopping = true;
+				asking?.abort();
+			},
 			ask: async (question) => {
 				const lines = createInterface({
 					input: process.stdin,
 					output: process.stderr,
 				});
 				const cancel = new AbortController();
+				asking = cancel;
 				// Ctrl-C at the question leaves as it does anywhere else: the sync is not applied.
 				lines.once('SIGINT', () => {
 					cancel.abort();
 				});
+				// An input that ends or fails does not settle the question by itself, and node would
+				// leave with 13. A closed terminal can do that before the hangup arrives (a shell
+				// passes it on), so the hangup is waited for, to end with its code, before the
+				// question is cancelled.
+				let unanswered: NodeJS.Timeout | undefined;
+				const inputEnded = (): void => {
+					unanswered ??= setTimeout(() => cancel.abort(), HANGUP_WAIT_MS);
+				};
+				ignoreClosedTerminal([lines], () => stopping);
+				lines.on('error', inputEnded);
+				lines.once('close', inputEnded);
 				try {
 					return await lines.question(question, { signal: cancel.signal });
 				} catch (error) {
@@ -140,6 +172,9 @@ async function runSyncCommand(
 					process.stderr.write('\n');
 					throw error;
 				} finally {
+					lines.off('error', inputEnded);
+					lines.off('close', inputEnded);
+					clearTimeout(unanswered);
 					lines.close();
 				}
 			},
@@ -240,9 +275,15 @@ async function main(argv: readonly string[]): Promise<number> {
 			return 0;
 		}
 		case 'ui': {
+			let stopping = false;
+			ignoreClosedTerminal([process.stdout, process.stderr], () => stopping);
 			await uiCommand(rest, values, {
 				cwd: process.cwd(),
 				resolveConfig: () => resolveConfig(values.config),
+			});
+			// Added after the editor's own listener: alone it would keep a hangup from ending.
+			process.on('SIGHUP', () => {
+				stopping = true;
 			});
 			// The server keeps the process alive, as `server` does.
 			return 0;
