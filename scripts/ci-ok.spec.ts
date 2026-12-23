@@ -90,7 +90,10 @@ function runCiOk({
 	for (const [index, jobs] of pages.entries()) {
 		writeFileSync(path.join(directory, `${index}.json`), JSON.stringify({ jobs }));
 	}
-	return spawnSync('bash', ['-e', '-c', ciOkScript()], {
+	// --norc: bash takes a socket on stdin, which a pipe of spawnSync is, for a remote shell
+	// and reads ~/.bashrc. The one of a macOS runner writes to stderr. GitHub's does not
+	// read it.
+	return spawnSync('bash', ['--norc', '-e', '-c', ciOkScript()], {
 		encoding: 'utf8',
 		env: {
 			PATH: `${temporary}${path.delimiter}${process.env.PATH}`,
