@@ -866,6 +866,42 @@ block content
 			);
 		}, 60_000);
 
+		test('does not write a file that imports one which a second conversion did not', () => {
+			const project = path.join(root, 'pre-importer');
+			const output = path.join(root, 'pre-importer-out');
+			const files: Record<string, string> = {
+				'__assets/htdocs/index.pug': 'html\n\tbody\n\t\tinclude /component/outer.pug\n',
+				'__assets/htdocs/caller.pug':
+					'include /mixin/q.pug\nhtml\n\tbody\n\t\tpre\n\t\t\t+foo\n',
+				'__assets/_libs/component/outer.pug': 'include /mixin/q.pug\ndiv\n\t+foo\n',
+				'__assets/_libs/mixin/q.pug': 'mixin foo\n\ti a\nmixin foo-pre\n\tb b\n',
+				'package.json': '{}',
+			};
+			for (const [file, text] of Object.entries(files)) {
+				mkdirSync(path.dirname(path.join(project, file)), { recursive: true });
+				writeFileSync(path.join(project, file), text);
+			}
+			symlinkSync(path.join(repo, 'node_modules'), path.join(project, 'node_modules'));
+			let status = 0;
+			let stdout = '';
+			try {
+				execFileSync(
+					process.execPath,
+					[path.join(repo, 'scripts', 'pug-to-tsx.mjs'), project, output],
+					{ encoding: 'utf8', stdio: 'pipe' },
+				);
+			} catch (error) {
+				status = (error as { status: number }).status;
+				stdout = String((error as { stdout?: string }).stdout);
+			}
+			expect(status).toBe(1);
+			// The one that imports it, and the one that imports that one.
+			for (const file of ['_libs/component/outer', 'htdocs/index', 'htdocs/caller']) {
+				expect(stdout).toContain(`not converted: __assets/${file}.pug: the mixin foo`);
+				expect(existsSync(path.join(output, `__assets/${file}.tsx`))).toBe(false);
+			}
+		}, 60_000);
+
 		test('stops with a reason on the acorn 7 that Pug pulls in', () => {
 			const project = path.join(root, 'old-acorn');
 			mkdirSync(path.join(project, 'node_modules'), { recursive: true });
@@ -3343,6 +3379,19 @@ html
 				'__assets/htdocs/changing.pug': `mixin m\n  p= T\n- var T = 'a'\n${body("+m\n- T = 'b'\n+m\n")}`,
 				'__assets/htdocs/counted.pug': body("each x in [1, 2]\n  p= T\n  - T = 'b'\n"),
 				'__assets/htdocs/chosen.pug': `- var k = false\n${body("if k\n  - T = 'b'\np= T\n")}`,
+				'__assets/_libs/mixin/assigning.pug':
+					'mixin show\n  p= current\nmixin nav(id)\n  - current = id\n  +show\n',
+				'__assets/htdocs/assigning.pug': ofMixin('assigning', "+nav('a')\n"),
+				// What a file that the included one includes does to a variable.
+				'__assets/_libs/part/change.pug': "- n++\n- s = 'changed'\n",
+				'__assets/_libs/part/start.pug':
+					"- var n = 1\n- var s = 'first'\ninclude /part/change.pug\n- var u = 'u'\n",
+				'__assets/htdocs/untouched.pug': body('include /part/start.pug\np= u\n'),
+				'__assets/_libs/part/last.pug': "- var s = 'first'\ninclude /part/again.pug\n",
+				'__assets/_libs/part/again.pug': "- s = 'second'\n",
+				'__assets/htdocs/overwritten.pug': body('include /part/last.pug\np= s\n'),
+				'__assets/_libs/part/boxed.pug': 'div\n  include /part/set.pug\n',
+				'__assets/htdocs/boxed.pug': body('include /part/boxed.pug\np= T\n'),
 			};
 
 			describe('a variable is what Pug has where it is read', () => {
@@ -3368,6 +3417,10 @@ html
 					['changing', {}, '<p>a</p><p>b</p>'],
 					['counted', { T: 'P' }, '<p>P</p><p>b</p>'],
 					['chosen', { T: 'P' }, '<p>P</p>'],
+					['assigning', {}, '<p>a</p>'],
+					['untouched', {}, '<p>u</p>'],
+					['overwritten', {}, '<p>second</p>'],
+					['boxed', {}, '<div></div><p>v</p>'],
 				])('renders %s as Pug does with %o', (name, props, html) => {
 					expect(load(output, name)(props)).toBe(`<html><body>${html}</body></html>`);
 				});
@@ -3636,6 +3689,30 @@ html
 						'__assets/_libs/mixin/m.pug': 'mixin g\n  p inc\n',
 					}),
 					'the mixin g is called before its definition and after an include',
+				],
+				[
+					'a file that an included one includes adds to its variable',
+					page(body('include /part/v.pug\np= n\n'), {
+						'__assets/_libs/part/v.pug': '- var n = 1\ninclude /part/w.pug\n',
+						'__assets/_libs/part/w.pug': '- n++\n',
+					}),
+					'n is declared by an included file',
+				],
+				[
+					'a file that an included one includes adds to its list',
+					page(body('include /part/v.pug\np= l.length\n'), {
+						'__assets/_libs/part/v.pug': '- var l = []\ninclude /part/w.pug\n',
+						'__assets/_libs/part/w.pug': "- l.push('x')\n",
+					}),
+					'l is declared by an included file',
+				],
+				[
+					'a condition of an included file includes what declares a variable',
+					page(body('include /part/v.pug\np= w\n'), {
+						'__assets/_libs/part/v.pug': 'if k\n  include /part/w.pug\n',
+						'__assets/_libs/part/w.pug': '- var w = 1\n',
+					}),
+					'w is declared by an included file',
 				],
 				[
 					'a variable that an included file computes is read after it',
