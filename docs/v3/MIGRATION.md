@@ -290,7 +290,7 @@ yarn build
 
 - データのディレクトリの直下にある`.html`・`.htm`・`.txt`は、`props.data`の値を参照する。サブディレクトリのファイルとほかの拡張子のファイルは`props.data`のキーにならないので（`docs/v3/RFC.md` §3.2）、次の項目以降のとおりに扱う。
 - `--include-comment=<root>`（プロジェクトからの相対パス。プロジェクト自体は`.`）を付けると、`<root>`の下のファイルは`<!-- @include(/<rootからのパス>) -->`になり、`root`が同じ`includeComment`（`html.includes`）がビルドのたびに読み込む。設定の`root`は設定ファイルのあるディレクトリが基準なので、設定ファイルがプロジェクトの直下にないときは、同じディレクトリをプロジェクトからのパスで書く。`props.data`を参照するファイルは、`<root>`の下にあっても`@include`にならない。`html.overrides`で`includes`を置き換えたページでは、この`@include`は展開されないか、そのエントリの`root`から読み込まれる（§2.1）。
-- `--include-comment`は1つだけ指定できる。`includeComment`を2つ設定しても、ビルドは最初の`root`だけを使う。ファイルが複数のディレクトリにあるときは、共通の親を`root`にする（`__assets/_libs`と`htdocs`なら`.`）。`root`の下のファイルは`@include`で読み込めるので、`root`は必要な範囲で最も下の共通の親にする。`/`で始まる`@include`をすでに書いているサイトでは、そのパスも新しい`root`に合わせて直す。
+- `--include-comment`は1つだけ指定できる。`html.includes`に`includeComment`を2つ書くと、ビルドは設定エラーになる（`docs/v3/RFC.md` §9.2）。ファイルが複数のディレクトリにあるときは、共通の親を`root`にする（`__assets/_libs`と`htdocs`なら`.`）。`root`の下のファイルは`@include`で読み込めるので、`root`は必要な範囲で最も下の共通の親にする。`/`で始まる`@include`をすでに書いているサイトでは、そのパスも新しい`root`に合わせて直す。
 - `--copy=<path>`（プロジェクトからの相対パス。ファイルかディレクトリで、存在しないパスはエラーになる。複数指定できる）に当たるファイルは（`props.data`を参照するファイルは除く）、変換した時点の内容を文字列として書き込み、あとでファイルを直しても出力に反映されないことを`warning:`で通知する。`<root>`の下にあっても`--copy`が優先される。出力の最後の行は、写したファイルの数（`copies of files that are not Pug: <数>`）である。
 - 次の`include`が1つでもあると、変換は何も書き出さずに失敗し、`refused:`の行で該当するファイルを示す。
   - `<root>`の下になく、`--copy`にも当たらないファイル
@@ -431,7 +431,7 @@ v2の既定のtransform（doctype → prettier → minifier → lineBreak）は�
 | `devServer.transforms`（開発サーバーのレスポンスの変換）     | `html.inject`の`mode: "serve"`（出力ディレクトリの静的な`.html`/`.htm`にも挿入される。§8）                                       |
 | `createSSIShim`                                              | `html.includes`: `{ "preset": "ssi", "dir": "..." }`                                                                             |
 | `<!-- @include(...) -->`の独自実装                           | `{ "preset": "includeComment", "root": "..." }`                                                                                  |
-| BurgerEditorのimportブロック                                 | `{ "preset": "burgerEditorImport" }`                                                                                             |
+| BurgerEditorのimportブロック                                 | `{ "preset": "burgerEditorImport", "root": "src" }`（`root`は入力ディレクトリ）                                                  |
 | `characterEntities`                                          | `html.entities`: `"all"`または`{ "©": "&copy;" }`                                                                                |
 | imageSizes                                                   | `html.imageSizes`: `{ "enabled": true, "exclude": [...], "keepAuthored": false }`                                                |
 | 特定のページだけ整形・圧縮を無効にする                       | `html.overrides`: `[{ "pages": ["/php/**"], "format": false, "minify": false }]`                                                 |
