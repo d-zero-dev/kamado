@@ -17,7 +17,7 @@ node scripts/check-rust-no-external-crates.mjs
 
 前提: `cargo test`の前に、リポジトリのルートで`yarn install`を済ませておく。一部のテストは`node_modules`にあるesbuildの実行ファイルを呼び出し、見つからなければ「run `yarn install`」で失敗する。この実行ファイルは、Nodeが`esbuild`パッケージから解決する`@esbuild/<os>-<arch>`なので（`crates/kd_core/src/minifiers.rs`の`esbuild_for_tests`）、Nodeも必要である。Rustのテストが依存する`node_modules`の中身はこのesbuildの実行ファイルだけで、oracle（prettierなど）を実行時に呼び出すテストはない。oracleの出力は、`scripts/`のスクリプトで表とgolden（期待する出力を保存したファイル）に事前に書き出し、コミットしてある。コミットしないコーパスを読み込む`--ignored`のテストでは、先に`scripts/fuzz-*.mjs`でコーパスを作る（「何を更新したら、何を作り直すか」を参照）。
 
-ツールチェーンのバージョンは`.github/actions/setup-rust/action.yml`の1か所で固定し、各ワークフローはこのactionでインストールする。バージョンの更新はRenovateがPRにする。このPRは自動マージしない。必須チェックは`cargo test`とLinuxのclippyを実行しないので、人が`rust.yml`の結果を確かめてからマージする。新しいバージョンのrustfmtやclippyが指摘を出す場合は、そのPRに修正を追加する。
+ツールチェーンのバージョンは`.github/actions/setup-rust/action.yml`の1か所で固定し、各ワークフローはこのactionでインストールする。バージョンの更新はRenovateがPRにし、必須チェックが成功すると自動でマージされる。必須チェックはrustfmt・clippy・`cargo test`をLinuxで実行する。新しいバージョンのrustfmtやclippyが指摘を出すと失敗するので、そのPRに修正を追加する。
 
 手元でCIと同じバージョンを使うには、`rustup toolchain install <バージョン> --component rustfmt --component clippy`でインストールする。`yarn lint`と`yarn lint:check`のrustfmtとclippyは、`scripts/cargo-ci.mjs`がactionのバージョンを読み取って実行する。`cargo`を直接呼ぶときは`cargo +<バージョン> …`とする。
 
@@ -314,13 +314,15 @@ Vitestがワーカー（テストファイルを実行するプロセス）の�
 
 Rustのテストでも、処理が遅くないことを実時間では検査しない。負荷の高いマシンでは、ふだん1秒以内に終わるテストが40秒以上かかることがある。上限を広げると、遅い実装に戻っても成功してしまう。代わりに、同じ処理を何回したかを`counters`（`kd_core`の`ui.rs`と、`kd_html`・`kd_jsonc`・`kd_css`の`counters.rs`。テスト以外のビルドでは何もしない）で数え、入力の大きさから決まる回数と比べる。例外は`crates/kd_css/tests/units.rs`の2件で、極端に遅くないことだけを10分の上限で検査する。1件は、`tests/`から回数が見えないので、回数を`src/merge.rs`のテストが検査する。もう1件（深い入れ子など）は、性質の異なる10種類の入力をまとめて試し、数える処理を1つに決められない。
 
-CIのテストのジョブ（`test.yml`の`test`）は、全体で60分を超えると打ち切る。止まるテストが複数あっても、ランナーを長く占有しないためである。
+CIのテストのジョブ（`test.yml`の`test`と`full-ci.yml`の`test-macos`）は、全体で60分を超えると打ち切る。止まるテストが複数あっても、ランナーを長く占有しないためである。
 
 負荷は、macOSでは`taskpolicy -b yarn test`（CPUとディスクの割り当てを絞る低い優先度）で再現できる。
 
 ## 必須チェック`ci-ok`
 
-`.github/workflows/test.yml`の`ci-ok`は、`needs`のジョブの`test`が`success`で、`commit-check`が`success`か、PR以外のイベントでの`skipped`のときだけ成功する。`commit-check`はPRでだけ実行するので、merge queueと`sync/**`では`skipped`になる。`needs`に条件付きのジョブを足すときは、スクリプトの`skipped`を許す例外にも足す。ランナーが割り当てられずに実行されなかったジョブは、`needs.*.result`の`failure`/`cancelled`に現れないことがあるので、この実行のジョブの`conclusion`もAPIで読む。ジョブidで照合するので、`needs`のジョブには`name:`・matrix・`uses:`を付けない。`lines-check`（単独で必須チェック）と`ci-ok`以外のジョブは、すべて`needs`に入れる（specが検査する）。`scripts/ci-ok.spec.ts`がこのスクリプトを`bash`と`jq`で実行するので、`yarn test`には`jq`が必要である。
+`.github/workflows/test.yml`の`ci-ok`は、`needs`のジョブの`test`と`rust-test`が`success`で、`commit-check`が`success`か、PR以外のイベントでの`skipped`のときだけ成功する。`commit-check`はPRでだけ実行するので、merge queueと`sync/**`では`skipped`になる。`needs`に条件付きのジョブを足すときは、スクリプトの`skipped`を許す例外にも足す。ランナーが割り当てられずに実行されなかったジョブは、`needs.*.result`の`failure`/`cancelled`に現れないことがあるので、この実行のジョブの`conclusion`もAPIで読む。ジョブidで照合するので、`needs`のジョブには`name:`・matrix・`uses:`を付けない。`lines-check`（単独で必須チェック）と`ci-ok`以外のジョブは、すべて`needs`に入れる（specが検査する）。`scripts/ci-ok.spec.ts`がこのスクリプトを`bash`と`jq`で実行するので、`yarn test`には`jq`が必要である。
+
+PRとmerge queueのCIは、macOSを使わない。GitHubのmacOSのランナーは不足していて、割り当てられずに失敗することが多いためである。macOSでは、毎晩の実行とRelease PRのFull CI（`full-ci.yml`）で、`rust.yml`と`yarn test`を実行する。macOSに関わる変更をマージ前に確かめるときは、`gh workflow run full-ci.yml --ref <ブランチ>`でFull CIを起動する。
 
 ## lint
 
