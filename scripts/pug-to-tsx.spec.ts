@@ -902,6 +902,36 @@ block content
 			}
 		}, 60_000);
 
+		test('does not write a file for an include from outside of the output', () => {
+			const project = path.join(root, 'outside', 'project');
+			const output = path.join(root, 'outside', 'out');
+			const files: Record<string, string> = {
+				'__assets/htdocs/index.pug': 'html\n\tbody\n\t\tinclude ../../../away.pug\n',
+				'../away.pug': 'p away\n',
+				'package.json': '{}',
+			};
+			for (const [file, text] of Object.entries(files)) {
+				mkdirSync(path.dirname(path.join(project, file)), { recursive: true });
+				writeFileSync(path.join(project, file), text);
+			}
+			symlinkSync(path.join(repo, 'node_modules'), path.join(project, 'node_modules'));
+			let status = 0;
+			let stdout = '';
+			try {
+				execFileSync(
+					process.execPath,
+					[path.join(repo, 'scripts', 'pug-to-tsx.mjs'), project, output],
+					{ encoding: 'utf8', stdio: 'pipe' },
+				);
+			} catch (error) {
+				status = (error as { status: number }).status;
+				stdout = String((error as { stdout?: string }).stdout);
+			}
+			expect(status).toBe(1);
+			expect(stdout).toContain('is converted to a file outside of the output');
+			expect(existsSync(path.join(root, 'outside', 'away.tsx'))).toBe(false);
+		}, 60_000);
+
 		test('stops with a reason on the acorn 7 that Pug pulls in', () => {
 			const project = path.join(root, 'old-acorn');
 			mkdirSync(path.join(project, 'node_modules'), { recursive: true });
@@ -3317,6 +3347,8 @@ html
 				"__assets/_libs/part/it's.pug": 'p q\n',
 				'__assets/htdocs/quoted.pug': body("div\n  include /part/it's.pug\n"),
 				'__assets/htdocs/empty.pug': `- var no = false\n${body("mixin m(a)\n  p(class=a) t\n+m\n+m('z')\n")}`,
+				'__assets/htdocs/scripted.pug': `- var v = 'a"<b>'\n- var o = { k: 1 }\n${body("script= v\nstyle= v\nscript var t = '#{v}';\nscript.\n  a(#{v}, !{v}, #{none}, #{o});\n  b();\nstyle.\n  .x{c:#{v}}\n")}`,
+				'__assets/htdocs/classes.pug': body("div(class='a\"b')\np(class='c&amp;d')\n"),
 				'__assets/_libs/layouts/plain.pug': 'html\n  body\n    block content\n',
 				'__assets/htdocs/nothing.pug':
 					'extends /layouts/plain.pug\nmixin spare\n  +nothing\nblock content\n  p c\n',
@@ -3347,6 +3379,12 @@ html
 					['quoted', {}, '<div><p>q</p></div>'],
 					['empty', {}, '<p>t</p><p class="z">t</p>'],
 					['nothing', {}, '<p>c</p>'],
+					[
+						'scripted',
+						{},
+						`<script>a&quot;&lt;b&gt;</script><style>a&quot;&lt;b&gt;</style><script>var t = 'a&quot;&lt;b&gt;';</script><script>a(a&quot;&lt;b&gt;, a"<b>, , [object Object]);\nb();</script><style>.x{c:a&quot;&lt;b&gt;}</style>`,
+					],
+					['classes', {}, '<div class="a&quot;b"></div><p class="c&amp;amp;d"></p>'],
 				])('renders %s as Pug does with %o', (name, props, html) => {
 					expect(load(output, name)(props)).toBe(`<html><body>${html}</body></html>`);
 				});
@@ -3390,6 +3428,7 @@ html
 				'__assets/_libs/part/last.pug': "- var s = 'first'\ninclude /part/again.pug\n",
 				'__assets/_libs/part/again.pug': "- s = 'second'\n",
 				'__assets/htdocs/overwritten.pug': body('include /part/last.pug\np= s\n'),
+				'__assets/htdocs/assigned.pug': `mixin m\n  p= C.k\n- var C = {}\n${body("+m\n- Object.assign(C, { k: 'b' })\n+m\n")}`,
 				'__assets/_libs/part/boxed.pug': 'div\n  include /part/set.pug\n',
 				'__assets/htdocs/boxed.pug': body('include /part/boxed.pug\np= T\n'),
 			};
@@ -3421,6 +3460,7 @@ html
 					['untouched', {}, '<p>u</p>'],
 					['overwritten', {}, '<p>second</p>'],
 					['boxed', {}, '<div></div><p>v</p>'],
+					['assigned', {}, '<p></p><p>b</p>'],
 				])('renders %s as Pug does with %o', (name, props, html) => {
 					expect(load(output, name)(props)).toBe(`<html><body>${html}</body></html>`);
 				});

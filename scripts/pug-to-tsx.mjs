@@ -229,6 +229,15 @@ const EACH_OF = `function _eachOf(source: any): [any, any][] {
 // (`xlink:href`). `:foo`, `x.y`, `$a` (JSX takes it, an XML Name does not), `@click`, `[x]`
 // and an emoji are written in a spread.
 const JSX_ATTRIBUTE_NAME = /^[A-Z_][\w-]*(?::[A-Z_][\w-]*)?$/i;
+// What `=` and `#{}` of Pug write for a value, for the text of a script or a style, which
+// the runtime writes as it is.
+const ESCAPE = `function _escape(value: any): string {
+	return String(value ?? '')
+		.replaceAll('&', '&amp;')
+		.replaceAll('<', '&lt;')
+		.replaceAll('>', '&gt;')
+		.replaceAll('"', '&quot;');
+}`;
 // What the converter leaves to the reader, printed after the count of files.
 const warnings = new Set();
 // The warnings of the copies, which only a run that writes its output has made.
@@ -442,7 +451,7 @@ const PAGE_PROPS = new Set([
 // for itself.
 const RESERVED_PROPS = new Set([...PAGE_PROPS, 'children', 'key', 'ref']);
 // Names that the code of a component uses itself: a parameter that has one is renamed.
-const TAKEN_NAMES = new Set(['props', 'html', 'styleOf', '_eachOf']);
+const TAKEN_NAMES = new Set(['props', 'html', 'styleOf', '_eachOf', '_escape']);
 // The names of the data files (without the extension) are variables in Pug and keys of `data`.
 const DATA_VARS = new Set(['data', 'blocks']);
 try {
@@ -746,6 +755,7 @@ function newContext(file) {
 		rt: new Set(),
 		assigned: new Set(),
 		usesEach: false,
+		usesEscape: false,
 		shadowed: new Set(),
 		named: new Map(),
 		// component name -> { name, params, file, def } of each mixin a call may name, with:
@@ -848,7 +858,12 @@ function importsOf(outFile, text = '') {
  * @param spec
  */
 function quoted(spec) {
-	return `'${spec.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
+	const escaped = spec
+		.replaceAll('\\', '\\\\')
+		.replaceAll("'", "\\'")
+		.replaceAll('\n', '\\n')
+		.replaceAll('\r', '\\r');
+	return `'${escaped}'`;
 }
 
 /**
@@ -1545,9 +1560,13 @@ function importLines(...contexts) {
 		line: "import type { PageProps } from 'kamado/jsx';",
 	});
 	const head = orderImports(entries);
-	if (contexts.some((ctx) => ctx.usesEach)) {
+	for (const [used, helper] of [
+		['usesEach', EACH_OF],
+		['usesEscape', ESCAPE],
+	]) {
+		if (!contexts.some((ctx) => ctx[used])) continue;
 		if (head.length > 0) head.push('');
-		head.push(EACH_OF);
+		head.push(helper);
 	}
 	return head;
 }
@@ -1758,7 +1777,11 @@ function changedNames(nodes) {
 			node.type === 'CallExpression' &&
 			node.callee.type === 'MemberExpression'
 		) {
-			target = node.callee.object;
+			const { object, property } = node.callee;
+			target =
+				object.name === 'Object' && property.name === 'assign'
+					? node.arguments[0]
+					: object;
 		}
 		const root = rootOf(target);
 		if (root?.type === 'Identifier') changed.add(root.name);
@@ -2739,6 +2762,11 @@ function convertSource(file, info) {
 	// A file of code alone becomes a component too.
 	markUnread(ast.nodes, file);
 	const outFile = outFileOf(file);
+	if (path.relative(outRoot, outFile).startsWith('..')) {
+		throw new Error(
+			`${path.relative(srcRoot, file)} is converted to a file outside of the output: move it into the project`,
+		);
+	}
 	const defs = ast.nodes.filter((n) => n.type === 'Mixin' && !n.call);
 	const inner = innerMixins(ast.nodes);
 	const extended = ast.nodes.find((n) => n.type === 'Extends');
@@ -3307,7 +3335,7 @@ function calledParts(parts, others, contexts) {
 	const failedOne = parts.find((p) => p.error && !out.has(p));
 	if (failedOne) throw failedOne.error;
 	for (const { ctx } of out) {
-		Object.assign(ctx, { usesEach: false, chainCalls: [], needs: [] });
+		Object.assign(ctx, { usesEach: false, usesEscape: false, chainCalls: [], needs: [] });
 	}
 	for (const ctx of contexts) {
 		for (const [file, name] of ctx.needs) addTo(exportNeeds, file, name);
@@ -4117,9 +4145,14 @@ function attrsOf(tag, ctx) {
 		if (name === 'id') id = true;
 	}
 	if (classes.length > 0) {
-		if (classes.every((c) => typeof c === 'string'))
-			out.unshift(`className="${classes.join(' ')}"`);
-		else
+		if (classes.every((c) => typeof c === 'string')) {
+			const joined = classes.join(' ');
+			out.unshift(
+				/["&<>{}\\]/.test(joined)
+					? `className={${JSON.stringify(joined)}}`
+					: `className="${joined}"`,
+			);
+		} else
 			out.unshift(
 				`className={[${classes.map((c) => (typeof c === 'string' ? JSON.stringify(c) : c.expr)).join(', ')}].filter(Boolean).join(' ')${classes.every((c) => typeof c !== 'string') ? ' || undefined' : ''}}`,
 			);
@@ -4231,7 +4264,23 @@ function node(n, ctx, depth) {
 				];
 			}
 			if (n.name === 'style' || n.name === 'script') {
-				if (kids.every((k) => k.type === 'Text')) {
+				if (kids.length > 0 && kids.every((k) => k.type === 'Text' || k.buffer)) {
+					const values = kids.filter((k) => k.type !== 'Text');
+					if (values.length > 0) {
+						// One string, as Pug writes it: `=` and `#{}` escaped, `!=` and `!{}` not,
+						// and nothing for no value. Children would be written only as one string.
+						const parts = kids.map((k) => {
+							if (k.type === 'Text') return JSON.stringify(k.val);
+							const value = use(k.val, ctx);
+							if (!k.mustEscape) return `(${value})`;
+							ctx.usesEscape = true;
+							return `_escape(${value})`;
+						});
+						return [
+							...lead,
+							`${pad}<${open} dangerouslySetInnerHTML={{ __html: [${parts.join(', ')}].join('') }} />`,
+						];
+					}
 					// The line breaks of a `.` block are nodes of their own: pug-code-gen writes the
 					// values of the text nodes one after another, as they are, so a `\n` between
 					// them would make three of each.
@@ -4516,7 +4565,8 @@ function node(n, ctx, depth) {
 				copyWarnings.add(
 					`${path.relative(srcRoot, ctx.file)}: the text of ${path.relative(srcRoot, abs)} is copied in, and a later edit of it does not reach the output (${why})`,
 				);
-				const mark = `/*kdcopy:${copies.push(file) - 1}*/`;
+				// With a character of the private use area, so that no text of a template is one.
+				const mark = `/*\uE000kdcopy:${copies.push(file) - 1}*/`;
 				return [`${pad}{html(${mark}${JSON.stringify(readFileSync(abs, 'utf8'))})}`];
 			}
 			if (ctx.text > 0) {
@@ -4924,7 +4974,7 @@ function writeOutput() {
 		mkdirSync(path.dirname(file), { recursive: true });
 		writeFileSync(
 			file,
-			text.replaceAll(/\/\*kdcopy:(\d+)\*\//g, (_, index) => {
+			text.replaceAll(/\/\*\uE000kdcopy:(\d+)\*\//g, (_, index) => {
 				copied.add(copies[index]);
 				return '';
 			}),
