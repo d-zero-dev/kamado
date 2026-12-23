@@ -39,8 +39,9 @@ export interface HeadDiff {
 	/**
 	 * Puts a key of a page back as HEAD has it.
 	 * @returns `edit` with the answer of the core (it made the edit, or says why not); `noHead`
-	 * when there is no commit to go back to or `git` did not say what it holds; `headMoved` when the commit that is checked out is not
-	 * the one the screen compared with (nothing is written then)
+	 * when there is no commit to go back to or `git` did not say what it holds; `headMoved` when
+	 * the commit that is checked out is not the one the screen compared with (nothing is written
+	 * then)
 	 * @param request - What the screen asks for
 	 * @param request.url - The page
 	 * @param request.expect - The hashes of the files the screen read the page from
