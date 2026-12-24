@@ -34,7 +34,7 @@
 	"dependencies": {
 		"@hono/node-server": "2.1.13",
 		"esbuild": "0.28.2",
-		"hono": "5.0.3"
+		"hono": "5.0.4"
 	},
 	"devDependencies": {
 		"@types/node": "26.6.12",
