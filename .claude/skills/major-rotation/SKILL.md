@@ -31,7 +31,7 @@ disable-model-invocation: true
 1. `dev`の先頭から`v<次>`ブランチを作成する
 2. 系列定義に`{ "branch": "v<次>", "role": "next" }`を追加する
 3. 手順3の一覧を修正する
-4. `v<次>`にRulesetを作成する（オーケストレーションの`/repo-setup`の「次メジャー系列のブランチ」）
+4. `v<次>`にRulesetを作成し、承認を求めるRulesetの`approvals`の対象に`v<次>`を追加する（オーケストレーションの`/repo-setup`の「次メジャー系列のブランチ」）。`approvals`の対象にないブランチのPRは、Approveがなくてもマージできてしまう
 5. 最初のRelease PRは、`v<次>`の`package.json`／`lerna.json`を`<次>.0.0-alpha.0`にしたPRの後、手動起動で作成する
 
 `v<次>`の公開にも、`dev`と同じ`publish.yml`（アドオンのビルドとsmoke）が必要である。`v<次>`の`publish.yml`には、`dev`の`publish.yml`のコピーを置く。
@@ -43,12 +43,12 @@ disable-model-invocation: true
 1. `dev`のRelease PRを`promote=stable`で手動起動する（`npm-publish`スキル）。このRelease PRは、正式版になる旧系列（v1）の定期lock file maintenanceを停止するRenovateのルールを含む
 2. 正式版の公開を確認する（`latest`が`3.0.0`になる）
 
-次メジャーが`v<次>`ブランチにあるとき（Aを終えた後で、現行が正式版の場合）は、次の順に進む。
+次メジャーが`v<次>`ブランチにあるとき（Aを終えた後で、現行が正式版の場合）は、`v<次>`がrcまで進んでいることを前提に、次の順に進む。
 
-1. 現行の最新の正式版タグから`v<現行>`ブランチを作成する：`git push origin v<現行の最新タグ>^{commit}:refs/heads/v<現行>`
+1. 現行の最新の正式版タグから`v<現行>`ブランチを作成する：`git push origin v<現行の最新タグ>^{commit}:refs/heads/v<現行>`。Rulesetも作成し、`approvals`の対象に追加する（オーケストレーションの`/repo-setup`の「旧系列のブランチ」）
 2. 系列定義を変更する：`dev`は現行のまま、`v<現行>`を`previous`として追加し、`v<次>`を外す
 3. `v<次>`を`dev`にマージするPRを作成する（`dev`のバージョンが`<次>.0.0-rc.n`になる）。系列定義の変更も同じPRに入れる
-4. 手順3の一覧を修正する
+4. 手順3の一覧を修正する。`v<現行>`には、旧系列に必要なファイルをそろえるPRを別に作成する（baseは`v<現行>`。オーケストレーションの`/repo-setup`の「系列のブランチに置くもの」）
 5. マージ後、`Release PR`を`promote=stable`で手動起動する。このRelease PRは、正式版になる旧系列の定期lock file maintenanceを停止するRenovateのルールを含む
 6. `v<次>`ブランチをロックする（削除しない）
 
@@ -73,19 +73,19 @@ Issueに書かれた公開結果とlock file maintenanceの停止を確認し、
 3. ワークフローの`branches:`から外す
 4. `SECURITY.md`の行を「End of life」にする
 5. ブランチをロックする（削除しない。タグも残す。オーケストレーションの`/repo-setup`の「系列でないブランチのロック」のRulesetの`include`に追加する）
-6. Environment（`release`・`renovate-approve`）のDeployment branchesから外す
-7. その系列の`release-blocker`・audit Issueを、終了したことを書いてCloseする
+6. Rulesetの`approvals`の対象と、Environmentの`release`のDeployment branchesから外す
+7. その系列の`release-blocker`のIssueと、脆弱性の監査のIssue（`Vulnerable dependencies on v<旧>`）を、終了したことを書いてCloseする
 
 # 3. 系列名を書いている場所
 
 - `.github/release-lines.json`（`dev`のファイルのコピーが`v1`にも必要。`publishCommand`は`dev`にだけ書く）
 - `.github/renovate.json`（`baseBranchPatterns`、旧系列のルール）
-- `.github/workflows/*.yml`の`branches:`（`test.yml`、`full-ci.yml`、`verify-release-pr.yml`、`publish.yml`）
+- `.github/workflows/*.yml`の`branches:`（`test.yml`、`rust.yml`、`full-ci.yml`、`verify-release-pr.yml`、`publish.yml`）
 - `SECURITY.md`
-- CLAUDE.mdのブランチの記述
-- GitHubのRulesetとEnvironmentのDeployment branches
+- CLAUDE.mdと、スキル（`git`・`impl`・`pr`・`merged`・`npm-publish`）に書いたブランチ名
+- GitHubのRuleset（ブランチごとのものと、`approvals`の対象）とEnvironmentのDeployment branches
 
-`release-automation lines-check`で最初の4つを検査できる。残りは目視で確認する。
+`release-automation lines-check`は、最初の4つを、そのブランチにあるファイルで検査する。旧系列にも同じファイルがあるので、それぞれのブランチで修正する。`branches:`に足りない系列を検出するのは`test.yml`だけなので、ほかのワークフローと残りの場所は目視で確認する。
 
 # 4. 検証
 

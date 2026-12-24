@@ -2,7 +2,7 @@
 
 この文書は、AIが上から順に実行できる手順書である。各ステップには「やること」と「確認すること」を書いている。仕様の根拠は`docs/v3/RFC.md`にある（破壊的変更の一覧は§2）。
 
-v3はこのリポジトリの`packages/kamado`である（npm名は`kamado`、binは`kamado`、JSXのランタイムは`kamado/jsx`）。alphaの開発中で、プレリリースをdist-tag `latest`で公開する（`docs/v3/RFC.md` §18）。ただし`3.0.0-alpha.8`までは`alpha`で公開したので、それより新しいバージョンが公開されるまでは`kamado@alpha`を指定する。v2は`v2`ブランチで保守している。公開済みのv2（`kamado@2.0.0-alpha.17`など）はnpmに残っている。`@kamado-io/*`の5つのパッケージ（page/script/style/pug/jsxのコンパイラ）はv3にはなく、機能は`kamado`に組み込まれている（RFC §2の #3、#22）。同じスコープには、`kamado/jsx`向けのoxlintのルール`@kamado-io/oxlint`を新たに追加した（`packages/@kamado-io/oxlint`）。
+v3はこのリポジトリの`packages/kamado`である（npm名は`kamado`、binは`kamado`、JSXのランタイムは`kamado/jsx`）。alphaの開発中で、プレリリースをdist-tag `latest`で公開する（`docs/v3/RFC.md` §18）。ただし`3.0.0-alpha.8`までは`alpha`で公開したので、それより新しいバージョンが公開されるまでは`kamado@alpha`を指定する。v2は正式版を公開しないままv3に移り、サポートの対象ではない。コードはロックした`v2`ブランチに残してある。公開済みのv2（`kamado@2.0.0-alpha.17`など）はnpmに残っている。`@kamado-io/*`の5つのパッケージ（page/script/style/pug/jsxのコンパイラ）はv3にはなく、機能は`kamado`に組み込まれている（RFC §2の #3、#22）。同じスコープには、`kamado/jsx`向けのoxlintのルール`@kamado-io/oxlint`を新たに追加した（`packages/@kamado-io/oxlint`）。
 
 v3は、出力（HTML）がv2とバイト単位で一致することを目標にしている。移行の合格条件は「同じ入力から作ったv2とv3の出力ディレクトリを比べて差がない（差があるなら§11の意図した差だけ）」ことである。
 

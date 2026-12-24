@@ -1,7 +1,7 @@
 ---
 paths:
   - '**/*.spec.ts'
-  - 'crates/**/tests/**/*.rs'
+  - 'crates/**/*.rs'
 ---
 
 # 既存テストは振る舞いの取り決め

@@ -13,7 +13,7 @@ Kamado is a static site build tool that aims for a simpler design, similar to 11
 
 This is **v3**: the core is written in Rust (standard library only), with a thin Node layer for the CLI, the dev server and JSX rendering. It is under alpha development; the package carries the addon of every supported platform (macOS arm64/x64, Linux x64/arm64 with glibc).
 
-**v2** (the `kamado` and `@kamado-io/*` packages on npm) is maintained on the [`v2` branch](https://github.com/d-zero-dev/kamado/tree/v2). The published v2 releases stay on npm.
+**v2** (the `kamado` and `@kamado-io/*` packages on npm) moved on to v3 without a stable release and is no longer supported. Its code stays on the locked [`v2` branch](https://github.com/d-zero-dev/kamado/tree/v2), and the published prereleases stay on npm.
 
 - 📖 [Kamado Package README (日本語)](./packages/kamado/README.md)
 - 📐 [v3 RFC (仕様)](./docs/v3/RFC.md)
