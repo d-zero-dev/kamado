@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 - 利用者に影響する変更が3日たつと、`Release PR`ワークフローが系列ごとにRelease PRを作成する。手動起動なら待たずに作成できる
 - Release PRをマージすると`Publish`ワークフローが公開し、npmのバージョンとdist-tagを確認し、現行系列なら`main`を`dev`に反映する
-- このリポジトリのレビュー方式は共同開発である。ApproveとFull CIの後に自動でマージされる。必要なApproveは、公開ブランチ`main`へのRelease PRが2件（旧系列`v1`は1件）
+- このリポジトリのコードオーナーは2人なので、人間のApproveが1件付くと、Full CIの後に自動でマージされる。`main`へのRelease PRも、旧系列`v1`へのRelease PRも同じである
 - 系列：`dev`（現行v3。プレリリースだけ。`latest`で公開する。`main`から公開）、`v1`（旧。不具合修正のみ。`legacy-v1`で公開）。定義は`.github/release-lines.json`に従う
 - 公開パッケージ：`kamado`（`packages/kamado`。**無スコープ**なので、`npm view`等のコマンド例にスコープを付けない）、`@kamado-io/oxlint`（`packages/@kamado-io/oxlint`。`kamado/jsx`向けのoxlintのルール。スコープ付き）。`lerna.json`の`forcePublish`で、2つとも同じバージョンに上がる
 - **公開は取り消せない**。マージ・手動起動・再実行の前に、対象と内容を示してユーザーの確認を得る
@@ -62,7 +62,7 @@ gh pr checks <number> --repo d-zero-dev/kamado
 ユーザーに次の内容を提示する：バージョン、変更履歴、利用者に影響する変更の一覧、`full-ci-ok`と`release-pr-verified`の結果。
 
 - Release PRにはpushしない
-- 利用者に影響する変更（`feat`・`fix`、公開パッケージの`dependencies`の変更）が変われば、未承認のRelease PRは自動で再作成される。CIの設定やlintの設定など、利用者に影響しない変更だけでは再作成されない。再作成したいときは、そのRelease PRを閉じて、手動起動する
+- 利用者に影響する変更（`feat`・`fix`、公開パッケージの`dependencies`の変更）か、`@d-zero/release-automation`のバージョンが変われば、未承認のRelease PRは自動で再作成される。CIの設定やlintの設定など、利用者に影響しない変更だけでは再作成されない。再作成したいときは、そのRelease PRを閉じて、手動起動する
 - 承認済み（1件でもApproveがある）Release PRは凍結されている。後続の変更は次のRelease PRに入る
 
 あわせて、前回タグ以降の破壊的変更マーカーと、振る舞いの変更の段落を集めて、リリース内容として提示する。
@@ -78,7 +78,7 @@ git log <last-tag>..<Release PR のベース> --grep='^Behavior change'
 
 # 4. マージ
 
-共同開発では、人間のApproveが必要な数（`main`へのRelease PRは2件）に達すれば、Full CIの後に自動でマージされる。1人目のApproveで凍結される。エージェントはApproveもマージもしない。
+人間のApproveが1件付くと、Release PRは凍結され、Full CIの後に自動でマージされる。エージェントはApproveもマージもしない。
 
 マージの前に、次を確認する。
 
