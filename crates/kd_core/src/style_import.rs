@@ -24,9 +24,10 @@
 //!   conditions have a `layer()`, the outer condition is on the outer import:
 //!   postcss-import nests them the other way round, which puts the sheet into
 //!   the layer `b.a` for `layer(a)` inside `layer(b)`, where the specification
-//!   (§ 6.4.2) has `a.b`, and declares `b` before `a` (§ 6.4.3). With at most
-//!   one `layer()` the order changes nothing a browser does, and the order of
-//!   postcss-import is kept.
+//!   (§ 6.4.2) has `a.b`, and declares `b` before `a` (§ 6.4.3). So is a
+//!   condition around an import with a `layer()`, or the layer would be
+//!   declared where the condition does not hold. Otherwise the order changes
+//!   nothing a browser does, and the order of postcss-import is kept.
 //! - A `@layer` whose name is not a name is dropped by a browser, so it
 //!   declares no layer; postcss-import counts it.
 //! - A `/*` inside a `url()` without quotes is part of the address (CSS Syntax,
@@ -41,6 +42,15 @@
 //!   declare any layer, so the layers declared in front of it stay in front.
 //!   Where an `@layer a, b;` statement then names an order that an import in
 //!   front of it has overridden, the bundle has a warning.
+//! - Each import into an anonymous layer (`layer` without a name) makes a layer
+//!   of its own (§ 6.4.2.1), so it is one `@layer { ... }` around everything
+//!   under it, the `@layer` statements too. postcss-import writes a block for
+//!   each run, and so a layer for each. Where another layer would be declared
+//!   in front of it, or a remote import goes into it, the block has a name that
+//!   the header can use, `kamado-anonymous-` with a hash and a number.
+//! - A layer statement in front of the last remote import is written as an
+//!   import of a `data:` stylesheet when any import is in front of it, not only
+//!   a remote one: a browser drops the imports behind a plain statement.
 //!
 //! An `@import` after an `@layer` statement that follows another `@import` is
 //! invalid in CSS (§ 2: imports must be consecutive), and postcss-import drops
@@ -54,8 +64,8 @@
 //! creating a nearer file later must rebuild the stylesheet.
 //!
 //! A file imported twice under the same conditions is inlined once (the
-//! first one wins), and a file that imports itself, directly or not, is
-//! skipped on the way back in.
+//! first one wins), except into two anonymous layers, which are not the same.
+//! A file that imports itself, directly or not, is skipped on the way back in.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -118,26 +128,37 @@ struct Import {
 }
 
 /// What an import says about when its sheet applies: the `layer()` it goes
-/// into, a `supports()` condition and a media query list. Empty `layer` is the
+/// into, a `supports()` condition and a media query list. Empty `layer` is an
 /// anonymous layer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Condition {
 	layer: Option<String>,
 	supports: Option<String>,
 	media: Option<String>,
+	/// Which of the anonymous layers of the bundle the import makes: each import
+	/// makes one of its own (§ 6.4.2.1). 0 when it makes none.
+	anonymous: usize,
 }
 
 /// The conditions in force, outermost import first.
 type Chain = Vec<Condition>;
 
 impl Condition {
-	fn of(import: &Import) -> Option<Condition> {
-		(import.layer.is_some() || import.supports.is_some() || import.media.is_some()).then(|| {
-			Condition {
-				layer: import.layer.clone(),
-				supports: import.supports.clone(),
-				media: import.media.clone(),
-			}
+	fn of(ctx: &mut Context<'_>, import: &Import) -> Option<Condition> {
+		if import.layer.is_none() && import.supports.is_none() && import.media.is_none() {
+			return None;
+		}
+		let anonymous = if import.layer.as_deref() == Some("") {
+			ctx.anonymous += 1;
+			ctx.anonymous
+		} else {
+			0
+		};
+		Some(Condition {
+			layer: import.layer.clone(),
+			supports: import.supports.clone(),
+			media: import.media.clone(),
+			anonymous,
 		})
 	}
 
@@ -208,6 +229,10 @@ struct Header {
 	/// the order names (`order_warnings`). `None` for a layer of the body of a
 	/// file until the file is imported.
 	origin: Option<Origin>,
+	/// `Layer`: the file is imported into an anonymous layer. The statement stays
+	/// in the body, and is here for the warnings about the order
+	/// (`order_warnings`) and for the layers it declares (`declarations_of`).
+	in_body: bool,
 }
 
 /// A run of text of a file that goes in the body, with the conditions it is
@@ -220,6 +245,15 @@ struct Chunk {
 	chain: Chain,
 	/// The end of an imported file: its trailing white space is dropped.
 	last_of_file: bool,
+	/// The run is empty and stands for an import inside an anonymous layer whose
+	/// file has nothing to declare the layer of the import with. The header has
+	/// no name for that layer, so `@layer name;` is written here.
+	declares: bool,
+	/// The `@layer { ... }` blocks in the run, as where the name goes (an offset
+	/// in the file) and the number of the layer, in order.
+	blocks: Vec<(usize, usize)>,
+	/// The names that the blocks get, by the same offset (`name_anonymous_layers`).
+	names: Vec<(usize, String)>,
 }
 
 /// The header and the body of one file, with its imports inlined.
@@ -245,12 +279,13 @@ struct Context<'a> {
 	files: Vec<BundledFile>,
 	/// Files being inlined right now (cycle guard).
 	stack: Vec<String>,
-	/// `(file, conditions)` pairs that were inlined already.
-	done: BTreeSet<(String, String)>,
+	/// `(file, conditions)` pairs that were inlined already. Two anonymous layers
+	/// are two conditions.
+	done: BTreeSet<(String, Chain)>,
 	/// The `@charset` statements of the files, in the order met.
 	charsets: Vec<Statement>,
 	warnings: Vec<String>,
-	/// The number of anonymous layers met (each is a layer of its own).
+	/// The number of anonymous layers met.
 	anonymous: usize,
 }
 
@@ -311,7 +346,7 @@ pub fn bundle(entry: &str, alias: &[(String, String)]) -> Result<Bundle, String>
 		warnings: Vec::new(),
 		anonymous: 0,
 	};
-	let flat = parse_file(&mut ctx, entry, &Vec::new(), true)?;
+	let mut flat = parse_file(&mut ctx, entry, &Vec::new(), true)?;
 	let mut out = Out::default();
 	if let Some(charset) = pick_charset(&ctx.charsets)? {
 		// The entry's own is a run of the entry; one taken from an imported file
@@ -326,9 +361,12 @@ pub fn bundle(entry: &str, alias: &[(String, String)]) -> Result<Bundle, String>
 	for warning in order_warnings(&flat.header, &ctx.files) {
 		warn(&mut ctx, warning);
 	}
-	write_header(&mut out, flat.header);
+	let header = flat.header.into_iter().flat_map(declarations_of).collect();
+	let mut header = keep_declarations(header);
+	name_anonymous_layers(&ctx.files, &mut header, &mut flat.body);
+	write_header(&mut out, &header);
 	let banner_at = out.text.len();
-	write_body(&mut out, &ctx.files, &flat.body);
+	write_body(&mut out, &ctx.files, &flat.body, 0);
 	Ok(Bundle {
 		css: out.text,
 		deps: ctx.deps,
@@ -418,16 +456,7 @@ fn parse_text(
 	let mut events: Vec<(usize, usize, Event<'_>)> = imports
 		.iter()
 		.map(|i| (i.start, i.end, Event::Import(i)))
-		// A statement under an anonymous layer stays where it is, in the block of
-		// the file: moved to the header, it would be in a layer of its own, and
-		// the names it declares would be in another layer than the rules of the
-		// file.
-		.chain(
-			layers
-				.iter()
-				.filter(|_| !chain.iter().any(|c| c.layer.as_deref() == Some("")))
-				.map(|&(s, e)| (s, e, Event::Layer)),
-		)
+		.chain(layers.iter().map(|&(s, e)| (s, e, Event::Layer)))
 		.chain(
 			misplaced_statements(text, &known, leading_charset)
 				.into_iter()
@@ -443,11 +472,20 @@ fn parse_text(
 				to,
 				chain: chain.clone(),
 				last_of_file: tail && !is_entry,
+				declares: false,
+				blocks: Vec::new(),
+				names: Vec::new(),
 			});
 		}
 	};
+	// A statement under an anonymous layer stays where it is, in the block of the
+	// file: moved to the header, it would be in a layer of its own, and the names
+	// it declares would be in another layer than the rules of the file.
+	let in_body = is_anonymous(chain);
 	for (start, end, event) in events {
-		push_run(&mut flat, last, start, false);
+		if !(in_body && matches!(event, Event::Layer)) {
+			push_run(&mut flat, last, start, false);
+		}
 		// The line break after a statement that moves to the header goes with
 		// it.
 		let after = &text[end..];
@@ -462,7 +500,7 @@ fn parse_text(
 			}
 			Event::Layer => {
 				let text = text[start..end].to_owned();
-				let declares = layer_statement_declares(ctx, chain, &text);
+				let declares = layer_statement_declares(chain, &text);
 				flat.header.push(Header {
 					kind: Kind::Layer,
 					text,
@@ -473,8 +511,11 @@ fn parse_text(
 					declares,
 					pinned: false,
 					origin: None,
+					in_body,
 				});
-				last = end + line_breaks;
+				if !in_body {
+					last = end + line_breaks;
+				}
 				continue;
 			}
 		};
@@ -485,10 +526,10 @@ fn parse_text(
 			continue;
 		}
 		let mut inner = chain.clone();
-		inner.extend(Condition::of(import));
+		inner.extend(Condition::of(ctx, import));
 		if is_remote(&import.uri) {
 			let lead = statement.len() - statement.trim_start().len();
-			let declares = remote_import_declares(ctx, &inner);
+			let declares = remote_import_declares(&inner);
 			flat.header.push(Header {
 				kind: Kind::Import,
 				text: statement.trim().to_owned(),
@@ -499,6 +540,7 @@ fn parse_text(
 				declares,
 				pinned: false,
 				origin: None,
+				in_body: false,
 			});
 			last = end + line_breaks;
 			continue;
@@ -508,15 +550,7 @@ fn parse_text(
 		if ctx.stack.contains(&target) {
 			continue;
 		}
-		let key = (
-			target.clone(),
-			inner
-				.iter()
-				.map(Condition::prelude)
-				.collect::<Vec<_>>()
-				.join(":"),
-		);
-		if !ctx.done.insert(key) {
+		if !ctx.done.insert((target.clone(), inner.clone())) {
 			continue;
 		}
 		let origin = Origin {
@@ -524,24 +558,35 @@ fn parse_text(
 			start: import.start,
 			end: import.end,
 		};
-		let declare = import
-			.layer
-			.as_deref()
-			.is_some_and(|l| !l.is_empty())
-			.then(|| declare_layer(&inner))
-			.flatten()
-			.map(|header| Header {
-				origin: Some(origin),
-				..header
-			});
-		let declared_at = declare.is_some().then_some(flat.header.len());
-		flat.header.extend(declare);
-		let child = parse_file(ctx, &target, &inner, false)?;
+		let declared_at = import.layer.is_some().then_some(flat.header.len());
+		flat.header.extend(declared_at.map(|_| Header {
+			origin: Some(origin),
+			..declare_layer(&inner)
+		}));
+		let mut child = parse_file(ctx, &target, &inner, false)?;
+		let has_text = child.body.iter().any(|c| !is_blank(&ctx.files, c));
+		let declares_nothing = !has_text && !child.body.iter().any(|c| c.declares);
 		if let Some(at) = declared_at {
-			flat.header[at].pinned = child
-				.body
-				.iter()
-				.all(|c| ctx.files[c.file].text[c.from..c.to].trim().is_empty());
+			if !is_anonymous(&inner) {
+				flat.header[at].pinned = declares_nothing;
+			} else if !names_a_layer(import) {
+				// Nothing is in the layer, and nothing else can name it.
+				if !has_text && !child.header.iter().any(|h| h.kind == Kind::Import) {
+					flat.header.truncate(at);
+					child.header.clear();
+				}
+			} else if declares_nothing {
+				flat.body.push(Chunk {
+					file: index,
+					from: import.end,
+					to: import.end,
+					chain: inner,
+					last_of_file: false,
+					declares: true,
+					blocks: Vec::new(),
+					names: Vec::new(),
+				});
+			}
 		}
 		flat.header
 			.extend(child.header.into_iter().map(|mut header| {
@@ -565,27 +610,56 @@ fn parse_text(
 	// The source declares the layers of the body here, before what comes after
 	// the import; the bundle writes every body after the header. `@layer name;`
 	// for each is a candidate that `keep_declarations` keeps only where leaving it
-	// out would change the order.
-	// Inside an anonymous layer there is no name to write. The body of the
-	// entry comes after the whole header in the source too.
-	let declared_in_body: Vec<Header> = flat
+	// out would change the order. The body of the entry comes after the whole
+	// header in the source too.
+	let mut declared_in_body: Vec<Header> = Vec::new();
+	for c in flat
 		.body
-		.iter()
-		.filter(|c| {
-			!is_entry && c.file == index && !c.chain.iter().any(|l| l.layer.as_deref() == Some(""))
-		})
-		.flat_map(|c| {
-			body_layers(&text[c.from..c.to])
-				.into_iter()
-				.filter_map(|(conditions, inner)| {
-					let mut chain = c.chain.clone();
-					chain.extend(conditions);
-					declare_path(&chain, &inner)
-				})
-		})
-		.collect();
+		.iter_mut()
+		.filter(|c| !is_entry && c.file == index)
+	{
+		let run = &text[c.from..c.to];
+		let mut declare = |conditions: Chain, inner: &[String]| {
+			let mut chain = c.chain.clone();
+			chain.extend(conditions);
+			declared_in_body.push(declare_path(&chain, inner));
+		};
+		let mut named = body_layers(run).into_iter();
+		let mut passed = 0;
+		for block in anonymous_blocks(run) {
+			for (conditions, inner) in named.by_ref().take(block.after - passed) {
+				declare(conditions, &inner);
+			}
+			passed = block.after;
+			ctx.anonymous += 1;
+			c.blocks.push((c.from + block.at, ctx.anonymous));
+			let mut inner = block.parent;
+			inner.push(anonymous_segment(ctx.anonymous));
+			declare(block.conditions, &inner);
+		}
+		for (conditions, inner) in named {
+			declare(conditions, &inner);
+		}
+	}
 	flat.header.extend(declared_in_body);
 	Ok(flat)
+}
+
+/// Whether the import puts its sheet into a layer that has a name.
+fn names_a_layer(import: &Import) -> bool {
+	import.layer.as_deref().is_some_and(|l| !l.is_empty())
+}
+
+/// Whether a layer of the chain is anonymous.
+fn is_anonymous(chain: &Chain) -> bool {
+	chain.iter().any(|c| c.anonymous > 0)
+}
+
+/// Whether a run of the body is white space alone.
+fn is_blank(files: &[BundledFile], chunk: &Chunk) -> bool {
+	files[chunk.file].text[chunk.from..chunk.to]
+		.trim()
+		.is_empty()
 }
 
 /// What the bundler found in the preamble of a file.
@@ -706,7 +780,30 @@ fn misplaced_statements(
 /// bundler does not read, and so does an invalid `@layer` (no name, a block
 /// with two names), which a browser drops: neither is listed.
 fn body_layers(text: &str) -> Vec<(Chain, Vec<String>)> {
-	let mut out = Vec::new();
+	layers_and_blocks(text).0
+}
+
+/// An `@layer { ... }` block of a run of a body.
+struct AnonymousBlock {
+	/// The `@media` and `@supports` it is inside, outermost first.
+	conditions: Chain,
+	/// The named layers it is inside, within the layers of the run.
+	parent: Vec<String>,
+	/// Where a name goes: the offset behind its `@layer`.
+	at: usize,
+	/// How many of the layers of `body_layers` are in front of it.
+	after: usize,
+}
+
+/// The anonymous blocks in a run of a body, in order, where `body_layers` looks
+/// for the named ones. What is inside an anonymous block is not looked at: only
+/// the block itself declares the layers in it.
+fn anonymous_blocks(text: &str) -> Vec<AnonymousBlock> {
+	layers_and_blocks(text).1
+}
+
+fn layers_and_blocks(text: &str) -> (Vec<(Chain, Vec<String>)>, Vec<AnonymousBlock>) {
+	let mut out = (Vec::new(), Vec::new());
 	// Most runs have no layer in them.
 	if text
 		.as_bytes()
@@ -724,7 +821,7 @@ fn body_layers_in(
 	to: usize,
 	conditions: &Chain,
 	parent: &[String],
-	out: &mut Vec<(Chain, Vec<String>)>,
+	out: &mut (Vec<(Chain, Vec<String>)>, Vec<AnonymousBlock>),
 ) {
 	let bytes = text.as_bytes();
 	let path_of = |name: Vec<String>| {
@@ -760,7 +857,7 @@ fn body_layers_in(
 					.and_then(|n| layer_names(&text[n..end]));
 				if terminator == b';' {
 					for name in names.into_iter().flatten() {
-						out.push((conditions.clone(), path_of(name)));
+						out.0.push((conditions.clone(), path_of(name)));
 					}
 					i = end + 1;
 					continue;
@@ -770,11 +867,17 @@ fn body_layers_in(
 				let closed = close > end + 1 && bytes[close - 1] == b'}';
 				let inner = (end + 1, if closed { close - 1 } else { close });
 				match name.as_deref() {
+					Some("layer") if prelude.is_empty() => out.1.push(AnonymousBlock {
+						conditions: conditions.clone(),
+						parent: parent.to_vec(),
+						at: name_end.unwrap_or(i),
+						after: out.0.len(),
+					}),
 					Some("layer") => {
 						// A block has one name.
 						if let Some(Ok([name])) = names.map(<[_; 1]>::try_from) {
 							let path = path_of(name);
-							out.push((conditions.clone(), path.clone()));
+							out.0.push((conditions.clone(), path.clone()));
 							body_layers_in(text, inner.0, inner.1, conditions, &path, out);
 						}
 					}
@@ -787,6 +890,7 @@ fn body_layers_in(
 							supports: (rule == "supports")
 								.then(|| unwrap_parens(prelude).to_owned()),
 							media: (rule == "media").then(|| prelude.to_owned()),
+							anonymous: 0,
 						});
 						body_layers_in(text, inner.0, inner.1, &nested, parent, out);
 					}
@@ -1018,21 +1122,29 @@ fn skip_block(text: &str, open: usize) -> usize {
 }
 
 /// The segments of a layer path: the names in the chain, outermost first (a
-/// name with dots is a short form of nested layers). Every anonymous layer is
-/// a segment of its own that no other path has.
-fn layer_path(ctx: &mut Context<'_>, chain: &Chain) -> Vec<String> {
+/// name with dots is a short form of nested layers). An anonymous layer is a
+/// segment that only the paths inside it have.
+fn layer_path(chain: &Chain) -> Vec<String> {
 	let mut path = Vec::new();
 	for condition in chain {
 		match condition.layer.as_deref() {
-			Some("") => {
-				ctx.anonymous += 1;
-				path.push(format!("\0{}", ctx.anonymous));
-			}
+			Some("") => path.push(anonymous_segment(condition.anonymous)),
 			Some(layer) => path.extend(layer_parts(layer)),
 			None => {}
 		}
 	}
 	path
+}
+
+/// The segment of a layer path that stands for an anonymous layer. No name has
+/// the character it starts with.
+fn anonymous_segment(number: usize) -> String {
+	format!("\0{number}")
+}
+
+/// The number of the anonymous layer a segment stands for.
+fn anonymous_number(segment: &str) -> Option<usize> {
+	segment.strip_prefix('\0')?.parse().ok()
 }
 
 /// The conditions that are not layers, which is what decides whether two
@@ -1047,11 +1159,11 @@ fn wrappers_key(chain: &Chain) -> String {
 }
 
 /// The layers `@layer a, b.c;` declares under `chain`.
-fn layer_statement_declares(ctx: &mut Context<'_>, chain: &Chain, statement: &str) -> Vec<Decl> {
+fn layer_statement_declares(chain: &Chain, statement: &str) -> Vec<Decl> {
 	let prelude = statement.get(6..).unwrap_or_default().trim_end();
 	let names = layer_names(prelude.strip_suffix(';').unwrap_or(prelude)).unwrap_or_default();
 	let wrappers = wrappers_key(chain);
-	let parent = layer_path(ctx, chain);
+	let parent = layer_path(chain);
 	names
 		.into_iter()
 		.map(|name| {
@@ -1142,8 +1254,8 @@ fn opens_a_bare_url(text: &str, at: usize) -> bool {
 }
 
 /// The layer a remote import puts its sheet in, if it names one.
-fn remote_import_declares(ctx: &mut Context<'_>, chain: &Chain) -> Vec<Decl> {
-	let path = layer_path(ctx, chain);
+fn remote_import_declares(chain: &Chain) -> Vec<Decl> {
+	let path = layer_path(chain);
 	if path.is_empty() {
 		return Vec::new();
 	}
@@ -1153,37 +1265,36 @@ fn remote_import_declares(ctx: &mut Context<'_>, chain: &Chain) -> Vec<Decl> {
 	}]
 }
 
+/// The media and supports conditions of a chain.
+fn without_layers(chain: &Chain) -> Chain {
+	chain
+		.iter()
+		.filter(|c| c.media.is_some() || c.supports.is_some())
+		.map(|c| Condition {
+			layer: None,
+			anonymous: 0,
+			..c.clone()
+		})
+		.collect()
+}
+
 /// `@layer a.b;` for the layer a local import puts its sheet in, under the
-/// media and supports conditions of the import. `None` when a layer of the
-/// chain is anonymous: it has no name to write.
-fn declare_layer(chain: &Chain) -> Option<Header> {
+/// media and supports conditions of the import.
+fn declare_layer(chain: &Chain) -> Header {
 	declare_path(chain, &[])
 }
 
 /// `@layer a.b.c;` for the layer `inner` (`["c"]`) inside the layers of
 /// `chain` (`a.b`), under the media and supports conditions of the chain.
-/// `None` when a layer of the chain is anonymous: it has no name to write.
-fn declare_path(chain: &Chain, inner: &[String]) -> Option<Header> {
-	if chain.iter().any(|c| c.layer.as_deref() == Some("")) {
-		return None;
-	}
-	let path: Vec<String> = chain
-		.iter()
-		.filter_map(|c| c.layer.as_deref())
-		.flat_map(layer_parts)
-		.chain(inner.iter().cloned())
-		.collect();
-	let conditions: Chain = chain
-		.iter()
-		.filter(|c| c.media.is_some() || c.supports.is_some())
-		.map(|c| Condition {
-			layer: None,
-			..c.clone()
-		})
-		.collect();
-	Some(Header {
+fn declare_path(chain: &Chain, inner: &[String]) -> Header {
+	let mut path = layer_path(chain);
+	path.extend(inner.iter().cloned());
+	let conditions = without_layers(chain);
+	Header {
 		kind: Kind::Declare,
-		text: format!("@layer {};", path.join(".")),
+		// The names of the anonymous layers in it come later
+		// (`name_anonymous_layers`).
+		text: declaration(&path, |_| None),
 		uri: String::new(),
 		file: 0,
 		src: 0,
@@ -1194,7 +1305,8 @@ fn declare_path(chain: &Chain, inner: &[String]) -> Option<Header> {
 		chain: conditions,
 		pinned: false,
 		origin: None,
-	})
+		in_body: false,
+	}
 }
 
 /// Drops the `@layer name;` that would not change the order in which the
@@ -1707,7 +1819,7 @@ fn order_warning(
 	} else {
 		let inside = match outer {
 			0 => String::new(),
-			_ => format!(" inside layer {}", item.declares[0].path[..outer].join(".")),
+			_ => format!(" inside layer {}", shown(&item.declares[0].path[..outer])),
 		};
 		format!(" (bundled into {}{inside})", files[0].path)
 	};
@@ -1719,6 +1831,20 @@ fn order_warning(
 		ordered.join(", "),
 		causes.join(" and ")
 	)
+}
+
+/// The name of a layer for a message: an anonymous one has none.
+fn shown(path: &[String]) -> String {
+	path.iter()
+		.map(|name| {
+			if name.starts_with('\0') {
+				"(anonymous)"
+			} else {
+				name.as_str()
+			}
+		})
+		.collect::<Vec<_>>()
+		.join(".")
 }
 
 /// Where a layer is first declared under each condition (by [`wrappers_key`]):
@@ -1765,13 +1891,116 @@ fn import_statement(item: &Header) -> String {
 	}
 }
 
+/// Gives a name to the anonymous layers that need one: those that a statement
+/// of the header is about, because it has to declare the layer in front of
+/// another one, or because a remote import goes into the layer that something
+/// else is in too. Each block and each import without a name makes a layer of
+/// its own, so only a name says that two of them are one layer.
+///
+/// Two bundles may be loaded in one page, where a name that both have is one
+/// layer. The names have a hash of the sources in them for that.
+fn name_anonymous_layers(files: &[BundledFile], header: &mut [Header], body: &mut [Chunk]) {
+	let mut stated: BTreeMap<usize, usize> = BTreeMap::new();
+	for item in header.iter() {
+		let numbers: BTreeSet<usize> = item
+			.declares
+			.iter()
+			.flat_map(|d| &d.path)
+			.filter_map(|segment| anonymous_number(segment))
+			.collect();
+		for number in numbers {
+			*stated.entry(number).or_default() += 1;
+		}
+	}
+	let in_body: BTreeSet<usize> = body
+		.iter()
+		.filter(|c| !is_blank(files, c))
+		.flat_map(|c| {
+			let layers = c.chain.iter().map(|condition| condition.anonymous);
+			layers.chain(c.blocks.iter().map(|&(_, number)| number))
+		})
+		.collect();
+	stated.retain(|number, statements| *statements > 1 || in_body.contains(number));
+	if stated.is_empty() {
+		return;
+	}
+	let mut sources = Vec::new();
+	for file in files {
+		sources.extend_from_slice(file.text.as_bytes());
+		sources.push(0);
+	}
+	let hash = kd_hash::to_hex(&kd_hash::sha256(&sources));
+	let names: BTreeMap<usize, String> = stated
+		.into_keys()
+		.enumerate()
+		.map(|(i, number)| {
+			let name = format!("kamado-anonymous-{}-{}", &hash[..8], i + 1);
+			(number, name)
+		})
+		.collect();
+	let name_chain = |chain: &mut Chain| {
+		for condition in chain {
+			if let Some(name) = names.get(&condition.anonymous) {
+				condition.layer = Some(name.clone());
+			}
+		}
+	};
+	for item in header {
+		name_chain(&mut item.chain);
+		if item.kind == Kind::Declare {
+			item.text = declaration(&item.declares[0].path, |number| names.get(&number));
+		}
+	}
+	for chunk in body {
+		name_chain(&mut chunk.chain);
+		chunk.names = chunk
+			.blocks
+			.iter()
+			.filter_map(|(at, number)| Some((*at, names.get(number)?.clone())))
+			.collect();
+	}
+}
+
+/// A statement that stays in the body as a declaration of each layer it names,
+/// which `keep_declarations` keeps where the header needs it; another item as it
+/// is.
+fn declarations_of(item: Header) -> Vec<Header> {
+	if !item.in_body {
+		return vec![item];
+	}
+	item.declares
+		.iter()
+		.map(|d| Header {
+			kind: Kind::Declare,
+			text: declaration(&d.path, |_| None),
+			declares: vec![d.clone()],
+			chain: without_layers(&item.chain),
+			uri: String::new(),
+			in_body: false,
+			..item
+		})
+		.collect()
+}
+
+/// `@layer a.b;` for a layer path, with the name of each anonymous layer in it.
+fn declaration<'a>(path: &'a [String], name_of: impl Fn(usize) -> Option<&'a String>) -> String {
+	let names: Vec<&str> = path
+		.iter()
+		.map(|segment| {
+			anonymous_number(segment)
+				.and_then(&name_of)
+				.unwrap_or(segment)
+				.as_str()
+		})
+		.collect();
+	format!("@layer {};", names.join("."))
+}
+
 /// Writes the header, one statement per line.
-fn write_header(out: &mut Out, header: Vec<Header>) {
-	let items = keep_declarations(header);
-	let first = items.iter().position(|h| h.kind == Kind::Import);
+fn write_header(out: &mut Out, items: &[Header]) {
 	let last = items.iter().rposition(|h| h.kind == Kind::Import);
-	// The remote imports written so far: cssnano drops an import that is the
-	// same as an earlier one, and a browser loads the sheet once anyway.
+	// The imports written so far: cssnano drops an import that is the same as an
+	// earlier one, and a browser loads the sheet once anyway.
 	let mut written: BTreeSet<String> = BTreeSet::new();
 	for (i, item) in items.iter().enumerate() {
 		if item.kind == Kind::Import {
@@ -1790,13 +2019,18 @@ fn write_header(out: &mut Out, header: Vec<Header>) {
 		// A statement between imports would end the imports of the browser, so
 		// it is written as an import of a `data:` stylesheet, and so is one
 		// with conditions in front of the last import (the conditions go on
-		// the import).
-		let between = matches!((first, last), (Some(f), Some(l)) if i > f && i < l);
-		let before_last = last.is_some_and(|l| i < l) && !item.chain.is_empty();
-		if between || before_last {
+		// the import). Such an import is one that a statement can be behind too.
+		let before_last = last.is_some_and(|l| i < l);
+		if before_last && !(written.is_empty() && item.chain.is_empty()) {
 			let sheet = item.text.trim_end_matches(';');
 			let data = format!("'data:text/css;base64,{}'", base64(sheet.as_bytes()));
-			out.add(&format!("@import {};\n", import_params(&data, &item.chain)));
+			let statement = format!("@import {};", import_params(&data, &item.chain));
+			// The layers are declared where the first of two is. The minifier keeps
+			// the last of them, as cssnano does.
+			if written.insert(statement.clone()) {
+				out.add(&statement);
+				out.add("\n");
+			}
 		} else if item.chain.is_empty() {
 			if item.kind == Kind::Layer {
 				out.copy(item.file, item.src, &item.text);
@@ -1825,16 +2059,17 @@ fn write_header(out: &mut Out, header: Vec<Header>) {
 /// The order only matters for the layers: the sheet is in the layer `a.b` when
 /// the import with `layer(b)` is the content of the sheet that the import with
 /// `layer(a)` loads. postcss-import writes it the other way round, which is
-/// `b.a`, and the layers are declared in that order. With a layer in only one
-/// condition (or none) the order does not change what a browser does, and the
-/// order of postcss-import is kept, to write what v2 wrote.
+/// `b.a`, and the layers are declared in that order. A condition around the
+/// import that names a layer has to be on the outside too: inside, the layer
+/// would be declared where the condition does not hold. Otherwise the order
+/// does not change what a browser does, and the order of postcss-import is
+/// kept, to write what v2 wrote.
 fn import_params(uri: &str, chain: &Chain) -> String {
 	let Some((first, rest)) = chain.split_first() else {
 		return uri.to_owned();
 	};
-	let layers = chain.iter().filter(|c| c.layer.is_some()).count();
 	let mut params;
-	if layers < 2 {
+	if rest.iter().all(|c| c.layer.is_none()) {
 		params = format!("{uri} {}", first.prelude());
 		for condition in rest {
 			params = nested(&params, condition);
@@ -1862,7 +2097,7 @@ fn nested(params: &str, condition: &Condition) -> String {
 /// The at-rules that open for `chain`, outermost first (per import: `@media`,
 /// `@supports`, `@layer`, the nesting postcss-import writes: a media condition
 /// that is false must also hide the layer), and the `}` lines that close them.
-fn wrappers(chain: &Chain) -> (String, String) {
+fn wrappers(chain: &[Condition]) -> (String, String) {
 	let mut prefix = String::new();
 	let mut count = 0;
 	for condition in chain {
@@ -1891,56 +2126,130 @@ fn wrappers(chain: &Chain) -> (String, String) {
 	(prefix, "}\n".repeat(count))
 }
 
-/// Writes the body. The runs of one file that follow each other (what was
-/// between them has moved to the header or been left out) stay in one block
-/// under their conditions: split in two, an anonymous layer would become two
-/// layers.
-fn write_body(out: &mut Out, files: &[BundledFile], body: &[Chunk]) {
+/// Writes the body: the runs of a list whose first `open` conditions the text
+/// is inside of already (none for the whole body).
+///
+/// Everything an import brings into an anonymous layer is written in one block,
+/// with the imports of the file inside it: split in two, it would be two
+/// layers. The runs of one file that follow each other (what was between them
+/// has moved to the header or been left out) stay in one block under their
+/// conditions.
+fn write_body(out: &mut Out, files: &[BundledFile], body: &[Chunk], open: usize) {
 	let mut i = 0;
 	while i < body.len() {
-		let mut j = i + 1;
-		if !body[i].chain.is_empty() {
-			while j < body.len() && body[j].file == body[i].file && body[j].chain == body[i].chain {
-				j += 1;
-			}
+		let first = &body[i];
+		let count =
+			|same: &dyn Fn(&Chunk) -> bool| body[i..].iter().take_while(|c| same(c)).count();
+		if let Some(at) = first.chain[open..].iter().position(|c| c.anonymous > 0) {
+			let inside = open + at + 1;
+			// The number of the layer is only in the chains of the import that
+			// makes it, so the conditions in front of it are the same too.
+			let layer = first.chain[inside - 1].anonymous;
+			let end = i + count(&|c| {
+				c.chain
+					.get(inside - 1)
+					.is_some_and(|c| c.anonymous == layer)
+			});
+			write_anonymous_layer(out, files, &body[i..end], open, inside);
+			i = end;
+			continue;
 		}
-		if j - i == 1 {
-			write_chunk(out, files, &body[i]);
+		let runs = if first.chain.len() == open || first.declares {
+			1
 		} else {
-			write_joined_runs(out, files, &body[i..j]);
+			count(&|c| c.file == first.file && c.chain == first.chain && !c.declares)
+		};
+		if first.declares {
+			write_declaration(out, &first.chain[open..]);
+		} else if runs == 1 {
+			write_chunk(out, files, first, open);
+		} else {
+			write_joined_runs(out, files, &body[i..i + runs], open);
 		}
-		i = j;
+		i += runs;
 	}
+}
+
+/// Writes the block of an anonymous layer: `runs` are all that is in it, and
+/// its condition is the last of the first `inside` ones. Without a run that has
+/// text, the layer has no effect and is left out.
+fn write_anonymous_layer(
+	out: &mut Out,
+	files: &[BundledFile],
+	runs: &[Chunk],
+	open: usize,
+	inside: usize,
+) {
+	if runs.iter().all(|c| is_blank(files, c)) {
+		return;
+	}
+	let (prefix, closers) = wrappers(&runs[0].chain[open..inside]);
+	out.add(&prefix);
+	write_body(out, files, runs, inside);
+	out.add(&closers);
+}
+
+/// Writes `@layer name;` for the layer of the last condition, inside the
+/// others.
+fn write_declaration(out: &mut Out, chain: &[Condition]) {
+	let Some((last, outer)) = chain.split_last() else {
+		return;
+	};
+	let mut conditions = outer.to_vec();
+	conditions.push(Condition {
+		layer: None,
+		..last.clone()
+	});
+	let (prefix, closers) = wrappers(&conditions);
+	out.add(&prefix);
+	out.add(&format!(
+		"@layer {};\n",
+		last.layer.as_deref().unwrap_or_default()
+	));
+	out.add(&closers);
 }
 
 /// Writes runs of one file under the same conditions inside one set of
 /// at-rules; the last run loses its trailing white space.
-fn write_joined_runs(out: &mut Out, files: &[BundledFile], runs: &[Chunk]) {
-	let text_of = |c: &Chunk| &files[c.file].text[c.from..c.to];
-	if runs.iter().all(|c| text_of(c).trim().is_empty()) {
+fn write_joined_runs(out: &mut Out, files: &[BundledFile], runs: &[Chunk], open: usize) {
+	if runs.iter().all(|c| is_blank(files, c)) {
 		return;
 	}
-	let (prefix, closers) = wrappers(&runs[0].chain);
+	let (prefix, closers) = wrappers(&runs[0].chain[open..]);
 	out.add(&prefix);
 	for (n, run) in runs.iter().enumerate() {
-		let text = text_of(run);
+		let text = &files[run.file].text[run.from..run.to];
 		let text = if n + 1 == runs.len() {
 			text.trim_end()
 		} else {
 			text
 		};
-		out.copy(run.file, run.from, text);
+		copy_run(out, run, text);
 	}
 	out.add("\n");
 	out.add(&closers);
 }
 
-/// Writes a run of a file: as it is when it is not under a condition, else
-/// inside the at-rules of the conditions. An imported file loses its trailing
-/// white space and ends with a line break.
-fn write_chunk(out: &mut Out, files: &[BundledFile], chunk: &Chunk) {
+/// Copies `text`, the run or the start of it, with the names of its anonymous
+/// blocks.
+fn copy_run(out: &mut Out, run: &Chunk, text: &str) {
+	let mut from = 0;
+	for (at, name) in &run.names {
+		let at = at - run.from;
+		out.copy(run.file, run.from + from, &text[from..at]);
+		out.add(" ");
+		out.add(name);
+		from = at;
+	}
+	out.copy(run.file, run.from + from, &text[from..]);
+}
+
+/// Writes a run of a file: as it is when it is not under a condition that is
+/// not open yet, else inside the at-rules of the conditions. An imported file
+/// loses its trailing white space and ends with a line break.
+fn write_chunk(out: &mut Out, files: &[BundledFile], chunk: &Chunk, open: usize) {
 	let text = &files[chunk.file].text[chunk.from..chunk.to];
-	let plain = chunk.chain.is_empty() && !chunk.last_of_file;
+	let plain = chunk.chain.len() == open && !chunk.last_of_file;
 	if text.trim().is_empty() {
 		if plain {
 			out.copy(chunk.file, chunk.from, text);
@@ -1948,12 +2257,12 @@ fn write_chunk(out: &mut Out, files: &[BundledFile], chunk: &Chunk) {
 		return;
 	}
 	if plain {
-		out.copy(chunk.file, chunk.from, text);
+		copy_run(out, chunk, text);
 		return;
 	}
-	let (prefix, closers) = wrappers(&chunk.chain);
+	let (prefix, closers) = wrappers(&chunk.chain[open..]);
 	out.add(&prefix);
-	out.copy(chunk.file, chunk.from, text.trim_end());
+	copy_run(out, chunk, text.trim_end());
 	out.add("\n");
 	out.add(&closers);
 }
@@ -3255,6 +3564,68 @@ mod tests {
 	}
 
 	#[test]
+	fn an_order_inside_an_anonymous_layer_that_an_import_overrides_is_reported() {
+		let found = warnings_of(
+			"order-anonymous",
+			&[
+				("main.css", "@import 'in.css' layer;\n"),
+				(
+					"in.css",
+					"@import 'z.css';\n@import 'a.css' layer(p);\n@layer q, p, z;\n",
+				),
+				("z.css", "@layer z {\na{b:c}\n}\n"),
+			],
+		);
+		assert_eq!(
+			found,
+			[
+				"in.css: @layer q, p, z; does not set this order: the layers are in the order z, p, q, because @import 'z.css'; (in.css) declares z first and @import 'a.css' layer(p); (in.css) declares p first (bundled into main.css inside layer (anonymous))"
+			]
+		);
+		// In front of the imports, the statement sets the order.
+		let in_front = warnings_of(
+			"order-anonymous-in-front",
+			&[
+				("main.css", "@import 'in.css' layer;\n"),
+				("in.css", "@layer q, p;\n@import 'a.css' layer(p);\n"),
+			],
+		);
+		assert!(in_front.is_empty(), "{in_front:?}");
+	}
+
+	#[test]
+	fn a_layer_of_one_name_in_another_anonymous_layer_overrides_no_order() {
+		let found = warnings_of(
+			"order-anonymous-other",
+			&[
+				(
+					"main.css",
+					"@import 'p.css' layer;\n@import 'a.css' layer(p);\n@import 'q.css' layer;\n",
+				),
+				("p.css", "@import 'a.css' layer(p);\n"),
+				("q.css", "@layer q, p;\n"),
+			],
+		);
+		assert!(found.is_empty(), "{found:?}");
+		// The layer around the anonymous one is named, and so is the one in it.
+		let nested = warnings_of(
+			"order-anonymous-nested",
+			&[
+				("main.css", "@import 'mid.css' layer(y);\n"),
+				("mid.css", "@import 'low.css' layer;\n"),
+				("low.css", "@import 'in.css' layer(w);\n"),
+				("in.css", "@import 'a.css' layer(p);\n@layer q, p;\n"),
+			],
+		);
+		assert_eq!(
+			nested,
+			[
+				"in.css: @layer q, p; does not set this order: the layers are in the order p, q, because @import 'a.css' layer(p); (in.css) declares p first (bundled into main.css inside layer y.(anonymous).w)"
+			]
+		);
+	}
+
+	#[test]
 	fn a_condition_under_which_a_statement_declares_a_layer_is_judged_too() {
 		// Without `print`, `@layer low;` alone puts `low` first. Under it, the
 		// statements would put `high` first, and the import puts `low` first.
@@ -3372,6 +3743,12 @@ mod tests {
 		];
 		for (i, (case, files)) in cases.iter().enumerate() {
 			let found = warnings_of(&format!("order-unnamed-{i}"), files);
+			if *case == "a statement in a file of an anonymous layer" {
+				// Behavior change: the order of a statement inside an anonymous layer is reported too.
+				assert_eq!(found.len(), 1, "{case}: {found:?}");
+				// assert!(found.is_empty(), "{case}: {found:?}"); // previous
+				continue;
+			}
 			assert!(found.is_empty(), "{case}: {found:?}");
 		}
 	}
@@ -3505,6 +3882,65 @@ mod tests {
 				"{seg:?}"
 			);
 		}
+	}
+
+	#[test]
+	fn a_layer_statement_between_a_conditional_one_and_a_remote_import_does_not_end_the_imports() {
+		let dir = Dir::new("remote-after-conditional-layer");
+		dir.write("a.css", "@layer p, q;\n");
+		dir.write("b.css", "@layer r;\n");
+		dir.write("c.css", "@import url(https://example.com/c.css);\n");
+		let entry = dir.write(
+			"main.css",
+			"@import 'a.css' screen;\n@import 'b.css';\n@import 'c.css';\nx{y:z}\n",
+		);
+		// `@layer r;` as it is would make a browser drop the import behind it.
+		let css = bundle(&entry, &[]).unwrap().css;
+		let expected = format!(
+			"@import 'data:text/css;base64,{}' screen;\n@import 'data:text/css;base64,{}';\n@import url(https://example.com/c.css);\n",
+			base64(b"@layer p, q"),
+			base64(b"@layer r"),
+		);
+		assert!(css.starts_with(&expected), "{css}");
+	}
+
+	#[test]
+	fn a_layer_statement_that_is_written_as_an_import_is_written_once() {
+		let dir = Dir::new("remote-after-same-layer");
+		dir.write("a.css", "@layer p, q;\n");
+		dir.write("b.css", "@layer q, p;\n");
+		dir.write("a2.css", "@layer p, q;\n");
+		dir.write("c.css", "@import url(https://example.com/c.css);\n");
+		let entry = dir.write(
+			"main.css",
+			"@import 'a.css' screen;\n@import 'b.css' screen;\n@import 'a2.css' screen;\n@import 'c.css';\nx{y:z}\n",
+		);
+		// The minifier keeps the last of two equal imports, which would put `q`
+		// in front of `p`.
+		let css = bundle(&entry, &[]).unwrap().css;
+		let expected = format!(
+			"@import 'data:text/css;base64,{}' screen;\n@import 'data:text/css;base64,{}' screen;\n@import url(https://example.com/c.css);\n",
+			base64(b"@layer p, q"),
+			base64(b"@layer q, p"),
+		);
+		assert!(css.starts_with(&expected), "{css}");
+	}
+
+	#[test]
+	fn a_condition_around_a_remote_import_with_a_layer_is_around_the_layer() {
+		let dir = Dir::new("remote-layer-in-condition");
+		dir.write(
+			"a.css",
+			"@import url(https://example.com/a.css) layer(p);\n",
+		);
+		let entry = dir.write("main.css", "@import 'a.css' print;\nx{y:z}\n");
+		// The other way round, `p` would be declared on a screen too.
+		let css = bundle(&entry, &[]).unwrap().css;
+		let expected = format!(
+			"@import 'data:text/css;base64,{}' print;\n",
+			base64(b"@import url(https://example.com/a.css) layer(p)"),
+		);
+		assert!(css.starts_with(&expected), "{css}");
 	}
 
 	#[test]
@@ -3749,6 +4185,121 @@ mod tests {
 			"@layer {\n@layer p, q;\n@layer q { .q { color: red; } }\n}\n\n"
 		);
 		every_segment_is_a_copy(&bundle);
+	}
+
+	#[test]
+	fn a_file_imported_into_an_anonymous_layer_is_in_one_block_with_its_imports() {
+		let dir = Dir::new("anonymous-imports");
+		dir.write("a.css", ".x { color: red !important; }\n");
+		dir.write("b.css", ".x { color: green; }\n");
+		dir.write(
+			"in.css",
+			"@import 'a.css' layer(p);\n@import 'b.css';\n@layer p { .x { color: blue !important; } }\n",
+		);
+		let entry = dir.write("main.css", "@import 'in.css' layer;\n.z { top: 0; }\n");
+		let bundle = bundle(&entry, &[]).unwrap();
+		// Both blocks of `p` are one layer, in which the later rule wins.
+		assert_eq!(
+			bundle.css,
+			"@layer {\n@layer p {\n.x { color: red !important; }\n}\n\n.x { color: green; }\n\n@layer p { .x { color: blue !important; } }\n}\n\n.z { top: 0; }\n"
+		);
+		every_segment_is_a_copy(&bundle);
+	}
+
+	#[test]
+	fn a_layer_statement_after_an_import_in_an_anonymous_layer_names_the_layer_of_the_import() {
+		let dir = Dir::new("anonymous-imports-statement");
+		dir.write("a.css", ".a { top: 0; }\n");
+		dir.write("in.css", "@import 'a.css' layer(p);\n@layer q, p;\n");
+		let entry = dir.write("main.css", "@import 'in.css' layer;\n");
+		let bundle = bundle(&entry, &[]).unwrap();
+		assert_eq!(
+			bundle.css,
+			"@layer {\n@layer p {\n.a { top: 0; }\n}\n\n@layer q, p;\n}\n\n"
+		);
+		every_segment_is_a_copy(&bundle);
+	}
+
+	#[test]
+	fn the_conditions_inside_and_around_an_anonymous_layer_stay_where_they_are() {
+		let dir = Dir::new("anonymous-imports-conditions");
+		dir.write("a.css", ".a { top: 0; }\n");
+		dir.write(
+			"in.css",
+			"@import 'a.css' layer(p) print;\n.i { top: 0; }\n",
+		);
+		dir.write(
+			"out.css",
+			"@import 'in.css' layer screen;\n.o { top: 0; }\n",
+		);
+		let entry = dir.write("main.css", "@import 'out.css' layer(w);\n");
+		let bundle = bundle(&entry, &[]).unwrap();
+		assert_eq!(
+			bundle.css,
+			"@layer w {\n@media screen {\n@layer {\n@media print {\n@layer p {\n.a { top: 0; }\n}\n}\n\n.i { top: 0; }\n}\n}\n}\n@layer w {\n\n.o { top: 0; }\n}\n\n"
+		);
+		every_segment_is_a_copy(&bundle);
+	}
+
+	#[test]
+	fn each_import_into_an_anonymous_layer_is_a_block_of_its_own() {
+		let dir = Dir::new("anonymous-each");
+		dir.write("a.css", ".a { top: 0; }\n");
+		dir.write("b.css", ".b { top: 0; }\n");
+		dir.write(
+			"in.css",
+			"@import 'a.css' layer;\n@import 'b.css' layer;\n.i { top: 0; }\n",
+		);
+		let entry = dir.write(
+			"main.css",
+			"@import 'in.css' layer;\n@import 'b.css' layer;\n",
+		);
+		assert_eq!(
+			bundle(&entry, &[]).unwrap().css,
+			"@layer {\n@layer {\n.a { top: 0; }\n}\n\n@layer {\n.b { top: 0; }\n}\n\n.i { top: 0; }\n}\n\n@layer {\n.b { top: 0; }\n}\n\n"
+		);
+	}
+
+	#[test]
+	fn a_file_imported_into_two_anonymous_layers_is_in_both() {
+		let dir = Dir::new("anonymous-twice");
+		dir.write("a.css", ".a { top: 0; }\n");
+		dir.write("b.css", "@import 'a.css';\n.b { top: 0; }\n");
+		// `a.css` is in the layer of `b.css` too, and twice in none.
+		dir.write("c.css", "@import 'a.css';\n@import 'a.css';\n");
+		let entry = dir.write(
+			"main.css",
+			"@import 'a.css' layer;\n@import 'b.css' layer;\n@import 'c.css' layer;\n@import 'a.css' layer;\n",
+		);
+		assert_eq!(
+			bundle(&entry, &[]).unwrap().css,
+			"@layer {\n.a { top: 0; }\n}\n\n@layer {\n.a { top: 0; }\n\n.b { top: 0; }\n}\n\n@layer {\n.a { top: 0; }\n\n}\n\n@layer {\n.a { top: 0; }\n}\n\n"
+		);
+	}
+
+	#[test]
+	fn the_layer_of_an_empty_file_is_declared_inside_an_anonymous_layer() {
+		let dir = Dir::new("anonymous-empty");
+		dir.write("empty.css", "\n");
+		dir.write("nested.css", "@import 'empty.css' layer(n) print;\n");
+		dir.write("a.css", ".a { top: 0; }\n");
+		dir.write(
+			"in.css",
+			"@import 'empty.css' layer(p);\n@import 'nested.css' layer(r.s);\n@import 'a.css' layer(q);\n@layer p { .x { top: 0; } }\n",
+		);
+		let entry = dir.write("main.css", "@import 'in.css' layer;\n");
+		// Left out, `q` would come in front of `p` and `r`.
+		assert_eq!(
+			bundle(&entry, &[]).unwrap().css,
+			"@layer {\n@layer p;\n\n@layer r.s {\n@media print {\n@layer n;\n}\n}\n\n@layer q {\n.a { top: 0; }\n}\n\n@layer p { .x { top: 0; } }\n}\n\n"
+		);
+		// Nothing is in the layers, so their order means nothing.
+		dir.write(
+			"in.css",
+			"@import 'empty.css' layer(p);\n@import 'nested.css' layer(q);\n",
+		);
+		let css = bundle(&entry, &[]).unwrap().css;
+		assert!(css.trim().is_empty(), "{css}");
 	}
 
 	#[test]
@@ -4219,11 +4770,15 @@ mod tests {
 		let bundle = bundle(&entry, &[]).unwrap();
 		// The `z` of the file is inside the anonymous layer, which has no name
 		// to write.
+		// Behavior change: the anonymous layer keeps its place in front of `w`, with a name.
 		assert!(
-			bundle.css.starts_with("@layer w, z;\n@layer {\n"),
+			without_hash(&bundle.css).starts_with(
+				"@layer kamado-anonymous-#-1;\n@layer w, z;\n@layer kamado-anonymous-#-1 {\n"
+			),
 			"{}",
 			bundle.css
 		);
+		// assert!(bundle.css.starts_with("@layer w, z;\n@layer {\n"), "{}", bundle.css); // previous
 		every_segment_is_a_copy(&bundle);
 	}
 
@@ -4521,11 +5076,118 @@ mod tests {
 		let dir = Dir::new("declare-anonymous");
 		dir.write("a.css", "a{b:c}\n");
 		let entry = dir.write("main.css", "@import 'a.css' layer;\n@layer two;\nx{y:z}\n");
-		assert!(
-			bundle(&entry, &[])
-				.unwrap()
-				.css
-				.starts_with("@layer two;\n@layer {\n"),
+		// Behavior change: the anonymous layer keeps its place in front of `two`, with a name.
+		assert!(without_hash(&bundle(&entry, &[]).unwrap().css).starts_with(
+			"@layer kamado-anonymous-#-1;\n@layer two;\n@layer kamado-anonymous-#-1 {\n"
+		),);
+		// assert!(bundle(&entry, &[]).unwrap().css.starts_with("@layer two;\n@layer {\n")); // previous
+	}
+
+	/// The CSS with `#` for the hash in the names of the anonymous layers.
+	fn without_hash(css: &str) -> String {
+		let mut out = String::new();
+		for (i, part) in css.split("kamado-anonymous-").enumerate() {
+			if i == 0 {
+				out.push_str(part);
+				continue;
+			}
+			let (hash, rest) = part.split_at(8);
+			assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()), "{hash}");
+			out.push_str("kamado-anonymous-#");
+			out.push_str(rest);
+		}
+		out
+	}
+
+	#[test]
+	fn an_anonymous_layer_has_a_name_only_where_the_order_needs_it() {
+		let dir = Dir::new("anonymous-name-needed");
+		dir.write("a.css", ".a { top: 0; }\n");
+		dir.write("b.css", ".b { top: 0; }\n");
+		let entry = dir.write(
+			"main.css",
+			"@layer two;\n@import 'a.css' layer;\n@import 'b.css' layer(two);\n",
+		);
+		assert_eq!(
+			bundle(&entry, &[]).unwrap().css,
+			"@layer two;\n@layer {\n.a { top: 0; }\n}\n\n@layer two {\n.b { top: 0; }\n}\n\n"
+		);
+		// The one behind `two` comes after it anyway.
+		dir.write(
+			"main.css",
+			"@import 'a.css' layer;\n@import 'two.css';\n@import 'b.css' layer;\n",
+		);
+		dir.write("two.css", "@layer two;\n");
+		assert_eq!(
+			without_hash(&bundle(&entry, &[]).unwrap().css),
+			"@layer kamado-anonymous-#-1;\n@layer two;\n@layer kamado-anonymous-#-1 {\n.a { top: 0; }\n}\n\n\n@layer {\n.b { top: 0; }\n}\n\n"
+		);
+	}
+
+	#[test]
+	fn an_anonymous_block_of_an_imported_file_gets_a_name_behind_its_at_layer() {
+		let dir = Dir::new("anonymous-block-name");
+		dir.write(
+			"a.css",
+			"@layer p { @LAYER/**/{ .a { top: 0; } } }\n@layer { .b { top: 0; } }\n",
+		);
+		let entry = dir.write(
+			"main.css",
+			"@import 'a.css';\n@layer two, p.q;\n.x { top: 0; }\n",
+		);
+		let bundle = bundle(&entry, &[]).unwrap();
+		assert_eq!(
+			without_hash(&bundle.css),
+			"@layer p.kamado-anonymous-#-1;\n@layer kamado-anonymous-#-2;\n@layer two, p.q;\n@layer p { @LAYER kamado-anonymous-#-1/**/{ .a { top: 0; } } }\n@layer kamado-anonymous-#-2 { .b { top: 0; } }\n\n.x { top: 0; }\n"
+		);
+		every_segment_is_a_copy(&bundle);
+	}
+
+	#[test]
+	fn a_remote_import_in_an_anonymous_layer_is_in_the_layer_of_the_file() {
+		let dir = Dir::new("anonymous-remote");
+		dir.write(
+			"a.css",
+			"@layer q, p;\n@import url(https://example.com/a.css) layer(p);\n.a { top: 0; }\n",
+		);
+		let entry = dir.write("main.css", "@import 'a.css' layer;\n");
+		let css = bundle(&entry, &[]).unwrap().css;
+		let name = css
+			.strip_prefix("@layer ")
+			.and_then(|rest| rest.split_once(".q;"))
+			.expect("the layer is declared first")
+			.0;
+		assert_eq!(
+			css,
+			format!(
+				"@layer {name}.q;\n@import 'data:text/css;base64,{}' layer({name});\n@layer {name} {{\n@layer q, p;\n.a {{ top: 0; }}\n}}\n\n",
+				base64(b"@import url(https://example.com/a.css) layer(p)")
+			)
+		);
+		// Alone in the layer, it needs no name for it.
+		dir.write("a.css", "@import url(https://example.com/a.css);\n");
+		assert_eq!(
+			bundle(&entry, &[]).unwrap().css.trim_end(),
+			"@import url(https://example.com/a.css) layer;"
+		);
+	}
+
+	#[test]
+	fn the_names_of_the_anonymous_layers_of_two_bundles_are_not_the_same() {
+		let dir = Dir::new("anonymous-hash");
+		dir.write("a.css", ".a { top: 0; }\n");
+		dir.write("b.css", ".b { top: 0; }\n");
+		let one = dir.write("one.css", "@import 'a.css' layer;\n@layer two;\n");
+		let other = dir.write("other.css", "@import 'b.css' layer;\n@layer two;\n");
+		let first_line = |entry: &str| {
+			let css = bundle(entry, &[]).unwrap().css;
+			css.lines().next().unwrap_or_default().to_owned()
+		};
+		assert_ne!(first_line(&one), first_line(&other));
+		assert_eq!(
+			first_line(&one),
+			first_line(&one),
+			"each build has the same"
 		);
 	}
 

@@ -366,44 +366,78 @@ fn layer_path(name: &str) -> Vec<String> {
 	path
 }
 
-fn discard_empty(nodes: &mut Vec<Node>, path: &[String], non_empty: &mut HashSet<String>) {
+/// The `@layer` blocks with something in them, met so far.
+#[derive(Default)]
+struct NonEmptyLayers {
+	/// Each layer as its names, outermost first, with the conditions it is
+	/// declared under.
+	met: HashSet<(Vec<String>, Vec<String>)>,
+	/// The number of anonymous blocks met.
+	anonymous: usize,
+}
+
+impl NonEmptyLayers {
+	/// Whether a block in front has declared the layer wherever `conditions`
+	/// hold: under the same ones, or under those they are nested in.
+	fn declare(&self, conditions: &[String], layer: &[String]) -> bool {
+		(0..=conditions.len()).any(|n| {
+			self.met
+				.contains(&(conditions[..n].to_vec(), layer.to_vec()))
+		})
+	}
+}
+
+/// Drops what has nothing in it. An empty `@layer name {}` declares its layer,
+/// and the first declaration of a layer sets its place among the others (CSS
+/// Cascade 5, § 6.4.3), so it is dropped only behind a block that declares the
+/// same layer. Two layers with one name are not the same where the name is
+/// inside two anonymous blocks, and a block in a `@media` or a `@supports`
+/// declares nothing where the condition does not hold; cssnano goes by the name
+/// alone.
+fn discard_empty(
+	nodes: &mut Vec<Node>,
+	conditions: &[String],
+	path: &[String],
+	non_empty: &mut NonEmptyLayers,
+) {
 	nodes.retain_mut(|n| match n {
 		Node::Declaration(d) => !(d.value.is_empty() && !d.property.starts_with("--")),
 		Node::Comment(_) => true,
 		Node::Rule(r) => {
-			discard_empty(&mut r.nodes, path, non_empty);
+			discard_empty(&mut r.nodes, conditions, path, non_empty);
 			!(r.selector.is_empty() || r.nodes.is_empty())
 		}
 		Node::AtRule(a) => {
 			let is_layer = a.name == "layer";
-			let layer_name = if is_layer {
-				a.prelude.trim().to_owned()
-			} else {
-				String::new()
-			};
-			let current: Vec<String> = if layer_name.is_empty() {
-				path.to_vec()
-			} else {
-				let mut p = path.to_vec();
-				p.extend(layer_path(&layer_name));
-				p
-			};
+			let layer_name = if is_layer { a.prelude.trim() } else { "" };
+			let mut current = path.to_vec();
+			let mut inner = conditions.to_vec();
+			if !layer_name.is_empty() {
+				current.extend(layer_path(layer_name));
+			} else if is_layer {
+				// A name does not start with a digit.
+				non_empty.anonymous += 1;
+				current.push(non_empty.anonymous.to_string());
+			} else if a.name.eq_ignore_ascii_case("media")
+				|| a.name.eq_ignore_ascii_case("supports")
+			{
+				inner.push(format!("{} {}", a.name, a.prelude));
+			}
 			let sub_len = match &mut a.body {
 				Body::Nodes(children) => {
-					discard_empty(children, &current, non_empty);
+					discard_empty(children, &inner, &current, non_empty);
 					Some(children.len())
 				}
 				Body::Raw(s) => Some(usize::from(!s.is_empty())),
 				Body::None => None,
 			};
 			let is_empty_layer = is_layer && !layer_name.is_empty() && sub_len == Some(0);
-			let key = current.join("\0");
 			let discard = (sub_len == Some(0) && !is_layer)
-				|| (is_empty_layer && non_empty.contains(&key))
+				|| (is_empty_layer && non_empty.declare(conditions, &current))
 				|| (sub_len.is_none() && a.prelude.is_empty())
 				|| (a.prelude.is_empty() && sub_len == Some(0));
 			if !discard && is_layer && sub_len.is_some_and(|l| l > 0) {
-				non_empty.insert(key);
+				non_empty.met.insert((conditions.to_vec(), current));
 			}
 			!discard
 		}
@@ -492,7 +526,7 @@ pub fn minify_stylesheet_marked(
 	remove_overridden(&mut nodes, &mut Vec::new(), &last, &mut counter);
 	normalize_charset(&mut nodes);
 	dedupe(&mut nodes);
-	discard_empty(&mut nodes, &[], &mut HashSet::new());
+	discard_empty(&mut nodes, &[], &[], &mut NonEmptyLayers::default());
 	merge_rules(&mut nodes);
 	// Merged rules may repeat a declaration.
 	dedupe(&mut nodes);
@@ -520,7 +554,7 @@ pub fn minify_declaration_list(source: &str) -> Result<String, Error> {
 	let mut nodes: Vec<Node> = decls.drain(..).map(Node::Declaration).collect();
 	m.list(&mut nodes, Scope::default());
 	dedupe(&mut nodes);
-	discard_empty(&mut nodes, &[], &mut HashSet::new());
+	discard_empty(&mut nodes, &[], &[], &mut NonEmptyLayers::default());
 	let mut out = String::with_capacity(source.len());
 	crate::print::print_nodes(&nodes, &mut out);
 	Ok(out)
