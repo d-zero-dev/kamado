@@ -76,7 +76,7 @@
 		"mdn-data": "2.39.0",
 		"npm-run-all2": "9.1.0",
 		"oxfmt": "0.84.0",
-		"oxlint": "1.98.0",
+		"oxlint": "1.99.0",
 		"oxlint-tsgolint": "7.1.2000",
 		"postcss": "8.5.25",
 		"postcss-custom-media": "12.0.1",
