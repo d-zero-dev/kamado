@@ -2,7 +2,7 @@
 
 Rustのワークスペース（`crates/`）、Node側のパッケージ（`packages/kamado`と`packages/@kamado-io/oxlint`）、ベンチマーク・比較ツール（`benchmarks/`）の使い方をまとめる。仕様は`RFC.md`、設計判断の根拠は`spike-results.md`を参照。
 
-このリポジトリの`kamado`はv3で、npmのワークスペースは`packages/kamado`と`packages/@kamado-io/oxlint`の2つである。Lernaはバージョンの管理と公開のために残している。`forcePublish`により、2つは常に同じバージョンになる。v2は`v2`ブランチで保守しており、このブランチにはない。v2の出力と比較する必要がある処理では、公開済みのv2をnpmから取得し、比較の基準（oracle）として使う（「v2のoracle」を参照）。
+このリポジトリの`kamado`はv3で、npmのワークスペースは`packages/kamado`と`packages/@kamado-io/oxlint`の2つである。Lernaはバージョンの管理と公開のために残している。`forcePublish`により、2つは常に同じバージョンになる。v2は正式版を公開しないままv3に移り、コードはロックした`v2`ブランチに残してある（このブランチにはない）。v2の出力と比較する必要がある処理では、公開済みのv2をnpmから取得し、比較の基準（oracle）として使う（「v2のoracle」を参照）。
 
 ## Rust
 
@@ -263,7 +263,7 @@ panicは、途中まで更新した状態を残す可能性がある。開発サ
 
 ## Node側のパッケージ（`packages/kamado`）
 
-v3の本体パッケージ（`packages/kamado`、npm名`kamado`）である。v2は`v2`ブランチで保守している。CLI、`build()`/`start()`/`pages()`/`ui()`/`sync()`、JSXのレンダリングワーカー、開発サーバー（hono）、esbuildの呼び出し、アドオンの読み込みを含み、ランタイム依存は`esbuild`と`hono`/`@hono/node-server`だけである。使い方は`packages/kamado/README.md`を参照。設定の補完用に`schema.json`を同梱している（キーは`kd_config`のテストが双方向に照合する）。
+v3の本体パッケージ（`packages/kamado`、npm名`kamado`）である。CLI、`build()`/`start()`/`pages()`/`ui()`/`sync()`、JSXのレンダリングワーカー、開発サーバー（hono）、esbuildの呼び出し、アドオンの読み込みを含み、ランタイム依存は`esbuild`と`hono`/`@hono/node-server`だけである。使い方は`packages/kamado/README.md`を参照。設定の補完用に`schema.json`を同梱している（キーは`kd_config`のテストが双方向に照合する）。
 
 ```sh
 cargo build --release -p kd_napi   # アドオンを先に作る

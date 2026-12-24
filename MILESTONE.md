@@ -1,6 +1,6 @@
 # Milestone: v2.0.0
 
-> この文書はv2の記録です。v2のコードは`v2`ブランチで保守しており、このブランチ（v3）には`kamado/features`、`@kamado-io/*`などのv2のパッケージはありません。v3の仕様は`docs/v3/RFC.md`、v2からの移行手順は`docs/v3/MIGRATION.md`を参照してください。
+> この文書はv2の記録です。v2は正式版を公開しないままv3に移り、サポートの対象ではありません。v2のコードはロックした`v2`ブランチに残してあり、このブランチ（v3）には`kamado/features`、`@kamado-io/*`などのv2のパッケージはありません。v3の仕様は`docs/v3/RFC.md`、v2からの移行手順は`docs/v3/MIGRATION.md`を参照してください。
 
 ## Breaking Changes TODO
 
