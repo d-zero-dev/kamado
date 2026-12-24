@@ -213,12 +213,6 @@
 			"addLabels": ["manual-review"]
 		},
 		{
-			"description": "A person merges a Rust toolchain update: the required CI of dev runs neither `cargo test` nor clippy on Linux, so rust.yml has to be read before the merge",
-			"matchDatasources": ["rust-version"],
-			"automerge": false,
-			"addLabels": ["manual-review"]
-		},
-		{
 			"description": "release-automation: previous lines take vulnerability fixes and lock file maintenance only",
 			"matchBaseBranches": ["v1"],
 			"matchUpdateTypes": [

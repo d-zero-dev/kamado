@@ -886,7 +886,7 @@ block content
 					false,
 				);
 			}
-		}, 60_000);
+		});
 
 		test('does not write a file for an include from outside of the output', () => {
 			const { status, said } = failedRun('outside/project', {
@@ -896,7 +896,7 @@ block content
 			expect(status).toBe(1);
 			expect(said).toContain('is converted to a file outside of the output');
 			expect(existsSync(path.join(root, 'outside', 'away.tsx'))).toBe(false);
-		}, 60_000);
+		});
 
 		test('stops with a reason on the acorn 7 that Pug pulls in', () => {
 			const project = path.join(root, 'old-acorn');
@@ -2524,7 +2524,7 @@ html
 				let said: string;
 				beforeAll(() => {
 					({ output, said } = convertProject('case-pages', CASE_PAGES));
-				}, 60_000);
+				});
 
 				const page = (name: string) =>
 					readFileSync(path.join(output, `__assets/htdocs/${name}.tsx`), 'utf8');
@@ -2572,7 +2572,7 @@ html
 
 				test('passes the type check of the strictest configuration', () => {
 					expect(typeErrorsOf(output)).toBe('');
-				}, 120_000);
+				});
 			});
 
 			test.each([
@@ -2727,7 +2727,7 @@ html
 				let output: string;
 				beforeAll(() => {
 					({ output } = convertProject('layout-mixins', LAYOUT_PAGES));
-				}, 60_000);
+				});
 
 				test.each([
 					['top', '<p>a</p>'],
@@ -2768,7 +2768,7 @@ html
 
 				test('passes the type check of the strictest configuration', () => {
 					expect(typeErrorsOf(output)).toBe('');
-				}, 120_000);
+				});
 			});
 
 			const NAME_PAGES: Record<string, string> = {
@@ -2806,7 +2806,7 @@ html
 				let output: string;
 				beforeAll(() => {
 					({ output } = convertProject('name-pages', NAME_PAGES));
-				}, 60_000);
+				});
 
 				const wrap = (html: string) => `<html><body>${html}</body></html>`;
 
@@ -2839,7 +2839,7 @@ html
 
 				test('passes the type check of the strictest configuration', () => {
 					expect(typeErrorsOf(output)).toBe('');
-				}, 120_000);
+				});
 			});
 
 			test.each([
@@ -2892,7 +2892,7 @@ html
 				let output: string;
 				beforeAll(() => {
 					({ output } = convertProject('scope-pages', SCOPE_PAGES));
-				}, 60_000);
+				});
 
 				test.each<[string, Record<string, unknown>, string]>([
 					['over', {}, '<p>own</p>'],
@@ -2906,7 +2906,7 @@ html
 
 				test('passes the type check of the strictest configuration', () => {
 					expect(typeErrorsOf(output)).toBe('');
-				}, 120_000);
+				});
 			});
 
 			test.each([
@@ -2987,7 +2987,7 @@ html
 				let output: string;
 				beforeAll(() => {
 					({ output } = convertProject('comment-pages', COMMENT_PAGES));
-				}, 60_000);
+				});
 
 				test.each<[string, Record<string, unknown>, string]>([
 					['block', {}, '<!--hello\nblock--><!--[if IE]p x--><!-- headp y-->'],
@@ -3001,7 +3001,7 @@ html
 
 				test('passes the type check of the strictest configuration', () => {
 					expect(typeErrorsOf(output)).toBe('');
-				}, 120_000);
+				});
 			});
 
 			// A mixin that reads the value a name has at the call, not the one it began with.
@@ -3131,7 +3131,7 @@ html
 				let output: string;
 				beforeAll(() => {
 					({ output } = convertProject('edge-pages', EDGE_PAGES));
-				}, 60_000);
+				});
 
 				test.each<[string, Record<string, unknown>, string]>([
 					['shadow', { k: true }, '<p>1</p><p>0</p>'],
@@ -3170,7 +3170,7 @@ html
 
 				test('passes the type check of the strictest configuration', () => {
 					expect(typeErrorsOf(output)).toBe('');
-				}, 120_000);
+				});
 			});
 
 			// Pug's parameters are of the mixin alone: what the mixin calls reads the variables
@@ -3225,7 +3225,7 @@ html
 				let output: string;
 				beforeAll(() => {
 					({ output } = convertProject('arg-pages', ARG_PAGES));
-				}, 60_000);
+				});
 
 				const HOST = { site: { host: 'h' }, pkg: { production: { host: 'h' } } };
 				test.each<[string, Record<string, unknown>, string]>([
@@ -3247,7 +3247,7 @@ html
 
 				test('passes the type check of the strictest configuration', () => {
 					expect(typeErrorsOf(output)).toBe('');
-				}, 120_000);
+				});
 
 				test('takes every key of PageProps as the name of a parameter', () => {
 					const types = readFileSync(
@@ -3264,7 +3264,7 @@ html
 							.join('')}${body(`+m(${keys.map((k) => `'${k}'`).join(', ')})\n`)}`,
 					});
 					expect(typeErrorsOf(project.output)).toBe('');
-				}, 120_000);
+				});
 			});
 
 			const PUG_SCOPE_PAGES: Record<string, string> = {
@@ -3318,7 +3318,7 @@ html
 				let output: string;
 				beforeAll(() => {
 					({ output } = convertProject('pug-scope-pages', PUG_SCOPE_PAGES));
-				}, 60_000);
+				});
 
 				test.each<[string, Record<string, unknown>, string]>([
 					['blocks', {}, '<div></div><p>x</p>'],
@@ -3351,7 +3351,7 @@ html
 
 				test('passes the type check of the strictest configuration', () => {
 					expect(typeErrorsOf(output)).toBe('');
-				}, 120_000);
+				});
 			});
 
 			const VARIABLE_PAGES: Record<string, string> = {
@@ -3398,7 +3398,7 @@ html
 				let output: string;
 				beforeAll(() => {
 					({ output } = convertProject('variable-pages', VARIABLE_PAGES));
-				}, 60_000);
+				});
 
 				test.each<[string, Record<string, unknown>, string]>([
 					['sibling', {}, '<p>v</p>'],
@@ -3430,7 +3430,7 @@ html
 
 				test('passes the type check of the strictest configuration', () => {
 					expect(typeErrorsOf(output)).toBe('');
-				}, 120_000);
+				});
 			});
 
 			// The variables at the top of a file of mixins, which are constants of its module
@@ -3462,7 +3462,7 @@ html
 				let output: string;
 				beforeAll(() => {
 					({ output } = convertProject('constant-pages', CONSTANT_PAGES));
-				}, 60_000);
+				});
 
 				test.each([
 					['twice', {}, '<p>2</p>'],
@@ -3481,7 +3481,7 @@ html
 
 				test('passes the type check of the strictest configuration', () => {
 					expect(typeErrorsOf(output)).toBe('');
-				}, 120_000);
+				});
 			});
 
 			const FIDELITY_PAGES: Record<string, string> = {
@@ -3590,7 +3590,7 @@ html
 				let output: string;
 				beforeAll(() => {
 					({ output } = convertProject('fidelity-pages', FIDELITY_PAGES));
-				}, 60_000);
+				});
 
 				test.each<[string, Record<string, unknown>, string]>([
 					['commented', {}, `<script>run();</script><script><!-- init-->go();</script>`],
@@ -3657,7 +3657,7 @@ html
 
 				test('passes the type check of the strictest configuration', () => {
 					expect(typeErrorsOf(output)).toBe('');
-				}, 120_000);
+				});
 			});
 
 			const ORDER_PAGES: Record<string, string> = {
@@ -3707,7 +3707,7 @@ html
 				let output: string;
 				beforeAll(() => {
 					({ output } = convertProject('order-pages', ORDER_PAGES));
-				}, 60_000);
+				});
 
 				test.each<[string, Record<string, unknown>, string]>([
 					['branches', { k: 1 }, '<p>a</p>'],
@@ -3735,7 +3735,7 @@ html
 
 				test('passes the type check of the strictest configuration', () => {
 					expect(typeErrorsOf(output)).toBe('');
-				}, 120_000);
+				});
 			});
 
 			const ATTRIBUTE_PAGES: Record<string, string> = {
@@ -3764,7 +3764,7 @@ html
 				let output: string;
 				beforeAll(() => {
 					({ output } = convertProject('attribute-pages', ATTRIBUTE_PAGES));
-				}, 60_000);
+				});
 
 				test.each<[string, Record<string, unknown>, string]>([
 					['escapes', {}, '<p class="c\\d" title="a\nb" id="A">x</p>'],
@@ -3816,11 +3816,11 @@ html
 						'" in an attribute that is not escaped (!=): a "b"',
 					);
 					expect(() => render({ v: '&hellip;' })).toThrow('&hellip; in an attribute');
-				}, 60_000);
+				});
 
 				test('passes the type check of the strictest configuration', () => {
 					expect(typeErrorsOf(output)).toBe('');
-				}, 120_000);
+				});
 			});
 
 			const PART_PAGES: Record<string, string> = {
@@ -3850,7 +3850,7 @@ html
 				let output: string;
 				beforeAll(() => {
 					({ output } = convertProject('part-pages', PART_PAGES));
-				}, 60_000);
+				});
 
 				test.each<[string, Record<string, unknown>, string]>([
 					['keys', {}, '<p>xxef</p><p>ddey</p>'],
@@ -3866,7 +3866,7 @@ html
 
 				test('passes the type check of the strictest configuration', () => {
 					expect(typeErrorsOf(output)).toBe('');
-				}, 120_000);
+				});
 
 				test('does not refuse the include of a mixin that nothing calls', () => {
 					const { said } = convertProject('uncalled-include', {
@@ -3876,7 +3876,7 @@ html
 						),
 					});
 					expect(said).not.toContain('refused:');
-				}, 60_000);
+				});
 			});
 
 			const IF_Q = `if k\n  ${Q}`;

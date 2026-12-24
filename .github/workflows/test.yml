@@ -2,7 +2,8 @@ name: Test
 
 # The Minimum CI (rule 32). Required checks: ci-ok and lines-check.
 # sync/** carries the merge of a release back to dev, tested before dev moves (rule 25).
-# The wider checks run in the Full CI (full-ci.yml), through rust.yml.
+# Every job runs on Linux, as GitHub often has no macOS runner to give. The wider checks,
+# macOS included, run in the Full CI (full-ci.yml).
 # The merge queue of dev runs this check on the PR put on top of the latest
 # dev, so a PR does not have to be brought up to date by hand.
 on:
@@ -17,7 +18,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: macOS-latest
+    runs-on: ubuntu-latest
     # One test that hangs ends after 10 minutes (vitest.config.ts); several in a row would hold the
     # runner for hours. The job takes less than 20 minutes.
     timeout-minutes: 60
@@ -43,7 +44,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: '**/node_modules'
-          key: os-macOS-latest-node26-${{ hashFiles('yarn.lock') }}
+          key: os-ubuntu-latest-node26-${{ hashFiles('yarn.lock') }}
 
       - name: Install dependencies for Renovate/Dependabot
         if: github.actor == 'renovate[bot]' || github.actor == 'dependabot[bot]'
@@ -67,6 +68,23 @@ jobs:
 
       - name: Test
         run: yarn test
+
+  # A required check, so that an update of the Rust toolchain can merge by itself. rust.yml
+  # runs these tests too, but only for a change to Rust: a required check cannot depend on
+  # a path filter, which leaves it missing.
+  rust-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+      - run: npm install --global corepack@0.37.0
+      - run: corepack enable
+      # Some tests run the esbuild binary of node_modules.
+      - run: yarn install --immutable
+      - uses: ./.github/actions/setup-rust
+      - run: cargo test --locked --offline --workspace
 
   commit-check:
     if: github.event_name == 'pull_request'
@@ -99,7 +117,7 @@ jobs:
 
   ci-ok:
     if: always()
-    needs: [test, commit-check]
+    needs: [test, rust-test, commit-check]
     runs-on: ubuntu-latest
     permissions:
       actions: read

@@ -1465,7 +1465,7 @@ v3は`kamado`と、lintルールの`@kamado-io/oxlint`（§7.2。JavaScriptだ�
 
 アドオンは、`kamado`に全プラットフォーム分を同梱する（プラットフォーム別のパッケージには分けない）。Rustのコアは、プラットフォームごとにビルドした共有ライブラリ（N-APIのアドオン、`kd_napi`。`libkd_napi.dylib`/`libkd_napi.so`）で、`kamado`の中に`native/<os>-<arch>/kd_napi.node`として置き、実行時に`process.platform`と`process.arch`で選択する。
 
-- 対象のプラットフォームは、macOS（arm64/x64）とLinux（x64/arm64、glibc）である。WSL2はLinuxとして扱う。Windowsのネイティブとmuslは対象外とする（§2 #24）。日常のCI（`.github/workflows/rust.yml`）で確認しているプラットフォームはmacOS arm64、Linux x64、Linux arm64である。macOS x64は公開のワークフロー（`publish.yml`）の実機（`macos-15-intel`）で、公開の前に読み込みを確認する。
+- 対象のプラットフォームは、macOS（arm64/x64）とLinux（x64/arm64、glibc）である。WSL2はLinuxとして扱う。Windowsのネイティブとmuslは対象外とする（§2 #24）。日常のCI（`.github/workflows/rust.yml`）で確認しているプラットフォームは、Linux x64、Linux arm64、macOS arm64である。macOS arm64は、毎晩の実行とRelease PRでだけ確認する。macOS x64は公開のワークフロー（`publish.yml`）の実機（`macos-15-intel`）で、公開の前に読み込みを確認する。
 - 読み込む場所は、環境変数`KAMADO_NATIVE_ADDON`で指定したファイル（開発用）、同梱した`native/<os>-<arch>/kd_napi.node`、`target/release`、`target/debug`の順である（`packages/kamado/src/native.ts`）。
 - 公開（`publish.yml`）は、`main`へのpush（Release PRのマージ）で始まり、次の順に進む。
   1. OSごとにビルドし、読み込みを確認する（Cargoのバージョンはビルドの前に揃える）。
