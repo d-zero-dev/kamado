@@ -4,7 +4,9 @@
  * `@kamado-io/style-compiler` does) and by the v3 CLI, and the outputs are
  * compared.
  *
- * Usage (needs `cargo build -p kd_napi` and `yarn build` first):
+ * Usage (needs `cargo build --locked --offline --release -p kd_napi` and
+ * `yarn build` first; the CLI takes the release build of the addon when there is
+ * one, however old it is):
  *   node scripts/check-css-import.mjs
  *
  * The outputs must be identical, except where cssnano does something this
@@ -80,6 +82,14 @@ const FILES = {
 	// still inlined.
 	'css/main19.css':
 		"@import url(https://example.com/*.css);\n@import 'theme.css';\n.m19 { color : red }\n",
+	// A file imported into an anonymous layer and the files it imports are in one
+	// anonymous layer.
+	'css/anonymous.css':
+		"@import 'print.css' layer(p);\n@layer p { .print { color : blue } }\n",
+	'css/main20.css': "@import 'anonymous.css' layer;\n.m20 { color : red }\n",
+	// Two imports into an anonymous layer make two layers.
+	'css/main21.css':
+		"@import 'print.css' layer;\n@import 'theme.css' layer;\n@import 'print.css' layer;\n.m21 { color : red }\n",
 };
 
 for (const [name, content] of Object.entries(FILES)) {
@@ -171,6 +181,10 @@ const INTENDED = {
 	'main19.css': {
 		v3: '@import url(https://example.com/*.css);.theme{background:red;color:rgba(0,0,0,.5)}.m19{color:red}',
 		why: 'cssnano cuts the address at `/*` and writes a broken statement',
+	},
+	'main21.css': {
+		v3: '@layer{.print{display:none}}@layer{.theme{background:red;color:rgba(0,0,0,.5)}}@layer{.print{display:none}}.m21{color:red}',
+		why: 'each import into an anonymous layer makes a layer, so the second import of a file is not a repeated one, and its rules win over those of the layers in front; postcss-import drops it',
 	},
 	'main9.css': {
 		v3: '@layer base;@layer y{@layer p, q}@layer base{.theme{background:red;color:rgba(0,0,0,.5)}.print{display:none}}@layer y{.layers{color:blue}}.m9{color:red}',
