@@ -3,7 +3,7 @@ name: pr
 description: プルリクエストの作成とプッシュ（プリフライトチェック、base追従、コンフリクト検知、PR本文の節構成、Draft PRの仕上げ、CI監視、マージの検知。マージ後はmergedスキルへ）
 ---
 
-1. `dev`や`main`ではないトピックブランチにいることを確認する。baseは、トピックブランチの作成元のブランチ（通常は`dev`。`main`はRelease PRだけを受け付けるのでbaseにしない）とする。以下、`<base>`はPRのbase（手順1で決めたブランチ。通常`dev`）を指す。
+1. `dev`・`main`・`v1`ではないトピックブランチにいることを確認する。baseは、トピックブランチの作成元のブランチ（通常は`dev`。旧系列v1の修正は`v1`。`main`はRelease PRだけを受け付けるのでbaseにしない）とする。以下、`<base>`はPRのbase（手順1で決めたブランチ。通常`dev`）を指す。
 2. base追従（コンフリクト予防）: `git fetch origin <base>`を実行し、`git log HEAD..origin/<base> --oneline`でbaseが進んでいないか確認する。進んでいればpush前に`git merge origin/<base>`で取り込む。**rebaseはしない**。worktreeではrebase中の`git commit --amend`でhuskyのフックの解決に失敗することがあり、mergeならレビュー済みの履歴がそのまま残る。ドキュメント系のコンフリクトは機械的に解決せず、base側で追加された内容を方針（README / JSDoc / `docs/v3`の役割分担）に沿って取り込むこと。
 3. **プリフライトチェック（必須。省略不可）:**
    - `yarn build`、`yarn lint`（型情報つきのoxlintが`yarn build`の出力を参照するので、buildを先に実行する。rustfmtとclippyも含む）、`yarn test`がこのセッション内でまだ実行・成功していない場合、続行する前に**今すぐ実行**する。baseを取り込んだ場合は取り込み後に再実行する。

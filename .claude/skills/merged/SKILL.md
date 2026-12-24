@@ -32,5 +32,5 @@ PR: $ARGUMENTS
 2. ownerを特定し、PR作者と各linked issueの起票者がownerかどうかを判定する
 3. PRの作者がowner以外のときだけ、完了コメントをPRに付ける。内容は、マージされた変更、意図的に外した内容、計画と結果が異なる点とする。PR本文はレビュー前に書かれたものなので、このコメントで、マージされたPRの実際の内容を記録する。owner自身のPRには付けない（PR本文と会話に記録がある）
 4. linked issueの起票者がowner以外のときだけ、そのissueに報告コメントを付ける。内容は、何をどのPRで行ったかとする。ownerが立てたissueには報告しない（PRにすでに書かれており、ownerは返事を待っていない）
-5. デフォルトブランチ以外へのPR（`v2`ブランチへの保守PR等）では、すべてのlinked issueのクローズを確認する。`Fixes #N`ではissueが閉じないので、起票者にかかわらず`gh issue view <m> --json state`を確認し、開いていれば`gh issue close <m> --reason completed`で閉じる。手順4で報告コメントを付けるissueでは、`--comment "Fixed by #<n> (merged into <base>)."`を付けて、報告とクローズを1回で行う
+5. デフォルトブランチ以外へのPR（`v1`ブランチへの保守PR等）では、すべてのlinked issueのクローズを確認する。`Fixes #N`ではissueが閉じないので、起票者にかかわらず`gh issue view <m> --json state`を確認し、開いていれば`gh issue close <m> --reason completed`で閉じる。手順4で報告コメントを付けるissueでは、`--comment "Fixed by #<n> (merged into <base>)."`を付けて、報告とクローズを1回で行う
 6. 投稿したコメントと閉じたissueを報告する

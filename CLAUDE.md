@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 概要
 
-kamadoはオンデマンド静的サイトジェネレータ（v3）である。コアはRust（標準ライブラリのみ）で書き、Node側には薄い層（CLI、`build()`/`start()`/`pages()`/`ui()`/`sync()`、JSXのレンダリングワーカー、開発サーバー、esbuildの呼び出し、ネイティブアドオンの読み込み）だけを置く。npmパッケージは`kamado`と、`kamado/jsx`向けのoxlintのルール`@kamado-io/oxlint`の2つである（Lernaはバージョンの管理とpublishのために残している）。v2（`@kamado-io/*-compiler`を含む）は`v2`ブランチで保守しており、このブランチにはない。
+kamadoはオンデマンド静的サイトジェネレータ（v3）である。コアはRust（標準ライブラリのみ）で書き、Node側には薄い層（CLI、`build()`/`start()`/`pages()`/`ui()`/`sync()`、JSXのレンダリングワーカー、開発サーバー、esbuildの呼び出し、ネイティブアドオンの読み込み）だけを置く。npmパッケージは`kamado`と、`kamado/jsx`向けのoxlintのルール`@kamado-io/oxlint`の2つである（Lernaはバージョンの管理とpublishのために残している）。v2（`@kamado-io/*-compiler`を含む）は、正式版を公開せずに終了した。`v2`ブランチはロックして残してあり、このブランチにはない。
 
 ## プロジェクト構成
 
@@ -45,6 +45,7 @@ Rust（リポジトリルートから。`yarn install`を先に実行する。�
 - **Node側はyarnのみ使用**: npm/pnpm/bun/denoによるコマンド実行は禁止。Rustの作業に限り`cargo`を使ってよい
 - **パッケージディレクトリにcdしない**: 常にリポジトリルートから実行
 - **ビルドは`yarn build`のみ**: `npx tsc`、`lerna run build --scope`等の個別指定は禁止（Rustは前述の`cargo`コマンドを使う）
+- **git worktreeでのビルドは`NX_WORKSPACE_ROOT_PATH`が必須**: `NX_WORKSPACE_ROOT_PATH=<worktreeの絶対パス> yarn build`で実行する。リポジトリの中に作成したworktree（`.claude/worktrees/*`など）で`yarn build`だけを実行すると、Nxがメインのチェックアウトをルートと判定する。ビルドは成功と表示されるが、成果物はメイン側に書き込まれ、worktreeには生成されない
 - **main / dev / v1ブランチでの作業・コミット禁止**: 作業開始前に`git branch --show-current`で現在のブランチを確認し、`main`/`dev`/`v1`にいる場合は`git switch -c <topic>`でトピックブランチを作ってから作業する
 - **コマンドの連続実行禁止**: `&&`、`;`、改行でコマンドを連結しない。1回のBash呼び出しで1コマンドのみ実行する。連結されたコマンドはsettings.jsonのpermissions allow/denyでパターンマッチできず、毎回ユーザーの手動承認が必要になり効率が大幅に低下する
 
