@@ -63,9 +63,14 @@
 			"addLabels": ["Dependencies: Production"]
 		},
 		{
-			"description": "Rule 1: every update automerges once the required CI passes, 0.x, majors and replacements included",
+			"description": "Rule 1: every update automerges once it is approved and the required CI passes, 0.x, majors and replacements included. The Approve App approves an update without the manual-review label",
 			"matchUpdateTypes": ["major", "minor", "patch", "pin", "digest", "replacement"],
 			"automerge": true
+		},
+		{
+			"description": "Rule 1: a person approves a major update and a replacement",
+			"matchUpdateTypes": ["major", "replacement"],
+			"addLabels": ["manual-review"]
 		},
 		{
 			"description": "Rule 11: pinGitHubActionDigestsToSemver raises each release as a version update; the digest update of the same commit carries no release date and never passes minimumReleaseAge",
@@ -205,12 +210,6 @@
 			"description": "benchmarks/v2-baseline pins the published v2 and what it needs; it is not kept up to date",
 			"matchFileNames": ["benchmarks/v2-baseline/package.json"],
 			"enabled": false
-		},
-		{
-			"description": "Rule 57: the release automation changes how this repository publishes; a person reviews every update",
-			"matchPackageNames": ["@d-zero/release-automation"],
-			"automerge": false,
-			"addLabels": ["manual-review"]
 		},
 		{
 			"description": "release-automation: previous lines take vulnerability fixes and lock file maintenance only",
