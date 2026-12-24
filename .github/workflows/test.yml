@@ -1,7 +1,8 @@
 name: Test
 
 # The Minimum CI (rule 32). Required checks: ci-ok and lines-check.
-# The wider checks run in the Full CI (full-ci.yml).
+# Every job runs on Linux, as GitHub often has no macOS runner to give. The wider checks,
+# macOS included, run in the Full CI (full-ci.yml).
 on:
   pull_request:
     branches: [dev, v1, main]
@@ -15,7 +16,7 @@ jobs:
     strategy:
       matrix:
         os:
-          - macOS-latest
+          - ubuntu-latest
         # 24.11.0 is the lower bound of `engines.node`; 24 tracks the latest 24.x.
         node: [24.11.0, 24]
 
