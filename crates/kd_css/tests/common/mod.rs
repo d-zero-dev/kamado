@@ -321,6 +321,13 @@ pub const DECISIONS: &[Decision] = &[
 		"@layer{.a{x:1}.b{y:2}}",
 		"two adjacent anonymous layers are two layers, and are not joined",
 	),
+	// a block in front that declares another layer of the same name
+	d(
+		"@layer p{}@layer q{.b{y:2}}@layer p{.b{y:3}}",
+		"@layer p{}@layer q{.b{y:2}}@layer p{.b{y:3}}",
+		"@layer q{.b{y:2}}@layer p{.b{y:3}}",
+		"an empty layer is dropped only behind a block that declares it: not one outside the anonymous layer, in another one, or under a condition",
+	),
 ];
 
 /// `mine`, the output of `kd_css` for `input`, with the `mine` fragment of

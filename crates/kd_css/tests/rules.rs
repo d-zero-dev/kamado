@@ -1374,3 +1374,41 @@ fn names_of_view_transition_groups() {
 		"a{view-transition-group:red}",
 	)]);
 }
+
+#[test]
+fn empty_layers() {
+	common::check_all(&[
+		(
+			"@layer p{.a{x:1}}@layer p{}@layer q{.b{y:2}}",
+			"@layer p{.a{x:1}}@layer q{.b{y:2}}",
+		),
+		(
+			"@layer p{.a{x:1}}@media print{@layer p{}}@layer q{.b{y:2}}",
+			"@layer p{.a{x:1}}@layer q{.b{y:2}}",
+		),
+		(
+			"@layer{@layer p{.a{x:1}}@layer p{}@layer q{.b{y:2}}}",
+			"@layer{@layer p{.a{x:1}}@layer q{.b{y:2}}}",
+		),
+		(
+			"@container (min-width:1px){@layer p{.a{x:1}}}@layer p{}@layer q{.b{y:2}}",
+			"@container (min-width:1px){@layer p{.a{x:1}}}@layer q{.b{y:2}}",
+		),
+		(
+			"@layer p{.a{x:1}}@layer{@layer p{}@layer q{.b{y:2}}@layer p{.b{y:3}}}",
+			"@layer p{.a{x:1}}@layer{@layer q{.b{y:2}}@layer p{.b{y:3}}}",
+		),
+		(
+			"@layer{@layer p{.a{x:1}}}@layer{@layer p{}@layer q{.b{y:2}}@layer p{.b{y:3}}}",
+			"@layer{@layer p{.a{x:1}}}@layer{@layer q{.b{y:2}}@layer p{.b{y:3}}}",
+		),
+		(
+			"@media print{@layer p{.a{x:1}}}@layer p{}@layer q{.b{y:2}}@layer p{.b{y:3}}",
+			"@media print{@layer p{.a{x:1}}}@layer q{.b{y:2}}@layer p{.b{y:3}}",
+		),
+		(
+			"@supports (x:y){@layer p{.a{x:1}}}@layer p{}@layer q{.b{y:2}}@layer p{.b{y:3}}",
+			"@supports (x:y){@layer p{.a{x:1}}}@layer q{.b{y:2}}@layer p{.b{y:3}}",
+		),
+	]);
+}
