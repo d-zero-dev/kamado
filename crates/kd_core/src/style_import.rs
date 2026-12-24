@@ -24,9 +24,10 @@
 //!   conditions have a `layer()`, the outer condition is on the outer import:
 //!   postcss-import nests them the other way round, which puts the sheet into
 //!   the layer `b.a` for `layer(a)` inside `layer(b)`, where the specification
-//!   (§ 6.4.2) has `a.b`, and declares `b` before `a` (§ 6.4.3). With at most
-//!   one `layer()` the order changes nothing a browser does, and the order of
-//!   postcss-import is kept.
+//!   (§ 6.4.2) has `a.b`, and declares `b` before `a` (§ 6.4.3). So is a
+//!   condition around an import with a `layer()`, or the layer would be
+//!   declared where the condition does not hold. Otherwise the order changes
+//!   nothing a browser does, and the order of postcss-import is kept.
 //! - A `@layer` whose name is not a name is dropped by a browser, so it
 //!   declares no layer; postcss-import counts it.
 //! - A `/*` inside a `url()` without quotes is part of the address (CSS Syntax,
@@ -41,6 +42,9 @@
 //!   declare any layer, so the layers declared in front of it stay in front.
 //!   Where an `@layer a, b;` statement then names an order that an import in
 //!   front of it has overridden, the bundle has a warning.
+//! - A layer statement in front of the last remote import is written as an
+//!   import of a `data:` stylesheet when any import is in front of it, not only
+//!   a remote one: a browser drops the imports behind a plain statement.
 //!
 //! An `@import` after an `@layer` statement that follows another `@import` is
 //! invalid in CSS (§ 2: imports must be consecutive), and postcss-import drops
@@ -1793,10 +1797,9 @@ fn import_statement(item: &Header) -> String {
 /// Writes the header, one statement per line.
 fn write_header(out: &mut Out, header: Vec<Header>) {
 	let items = keep_declarations(header);
-	let first = items.iter().position(|h| h.kind == Kind::Import);
 	let last = items.iter().rposition(|h| h.kind == Kind::Import);
-	// The remote imports written so far: cssnano drops an import that is the
-	// same as an earlier one, and a browser loads the sheet once anyway.
+	// The imports written so far: cssnano drops an import that is the same as an
+	// earlier one, and a browser loads the sheet once anyway.
 	let mut written: BTreeSet<String> = BTreeSet::new();
 	for (i, item) in items.iter().enumerate() {
 		if item.kind == Kind::Import {
@@ -1815,13 +1818,18 @@ fn write_header(out: &mut Out, header: Vec<Header>) {
 		// A statement between imports would end the imports of the browser, so
 		// it is written as an import of a `data:` stylesheet, and so is one
 		// with conditions in front of the last import (the conditions go on
-		// the import).
-		let between = matches!((first, last), (Some(f), Some(l)) if i > f && i < l);
-		let before_last = last.is_some_and(|l| i < l) && !item.chain.is_empty();
-		if between || before_last {
+		// the import). Such an import is one that a statement can be behind too.
+		let before_last = last.is_some_and(|l| i < l);
+		if before_last && !(written.is_empty() && item.chain.is_empty()) {
 			let sheet = item.text.trim_end_matches(';');
 			let data = format!("'data:text/css;base64,{}'", base64(sheet.as_bytes()));
-			out.add(&format!("@import {};\n", import_params(&data, &item.chain)));
+			let statement = format!("@import {};", import_params(&data, &item.chain));
+			// The layers are declared where the first of two is. The minifier keeps
+			// the last of them, as cssnano does.
+			if written.insert(statement.clone()) {
+				out.add(&statement);
+				out.add("\n");
+			}
 		} else if item.chain.is_empty() {
 			if item.kind == Kind::Layer {
 				out.copy(item.file, item.src, &item.text);
@@ -1850,16 +1858,17 @@ fn write_header(out: &mut Out, header: Vec<Header>) {
 /// The order only matters for the layers: the sheet is in the layer `a.b` when
 /// the import with `layer(b)` is the content of the sheet that the import with
 /// `layer(a)` loads. postcss-import writes it the other way round, which is
-/// `b.a`, and the layers are declared in that order. With a layer in only one
-/// condition (or none) the order does not change what a browser does, and the
-/// order of postcss-import is kept, to write what v2 wrote.
+/// `b.a`, and the layers are declared in that order. A condition around the
+/// import that names a layer has to be on the outside too: inside, the layer
+/// would be declared where the condition does not hold. Otherwise the order
+/// does not change what a browser does, and the order of postcss-import is
+/// kept, to write what v2 wrote.
 fn import_params(uri: &str, chain: &Chain) -> String {
 	let Some((first, rest)) = chain.split_first() else {
 		return uri.to_owned();
 	};
-	let layers = chain.iter().filter(|c| c.layer.is_some()).count();
 	let mut params;
-	if layers < 2 {
+	if rest.iter().all(|c| c.layer.is_none()) {
 		params = format!("{uri} {}", first.prelude());
 		for condition in rest {
 			params = nested(&params, condition);
@@ -3590,6 +3599,65 @@ mod tests {
 				"{seg:?}"
 			);
 		}
+	}
+
+	#[test]
+	fn a_layer_statement_between_a_conditional_one_and_a_remote_import_does_not_end_the_imports() {
+		let dir = Dir::new("remote-after-conditional-layer");
+		dir.write("a.css", "@layer p, q;\n");
+		dir.write("b.css", "@layer r;\n");
+		dir.write("c.css", "@import url(https://example.com/c.css);\n");
+		let entry = dir.write(
+			"main.css",
+			"@import 'a.css' screen;\n@import 'b.css';\n@import 'c.css';\nx{y:z}\n",
+		);
+		// `@layer r;` as it is would make a browser drop the import behind it.
+		let css = bundle(&entry, &[]).unwrap().css;
+		let expected = format!(
+			"@import 'data:text/css;base64,{}' screen;\n@import 'data:text/css;base64,{}';\n@import url(https://example.com/c.css);\n",
+			base64(b"@layer p, q"),
+			base64(b"@layer r"),
+		);
+		assert!(css.starts_with(&expected), "{css}");
+	}
+
+	#[test]
+	fn a_layer_statement_that_is_written_as_an_import_is_written_once() {
+		let dir = Dir::new("remote-after-same-layer");
+		dir.write("a.css", "@layer p, q;\n");
+		dir.write("b.css", "@layer q, p;\n");
+		dir.write("a2.css", "@layer p, q;\n");
+		dir.write("c.css", "@import url(https://example.com/c.css);\n");
+		let entry = dir.write(
+			"main.css",
+			"@import 'a.css' screen;\n@import 'b.css' screen;\n@import 'a2.css' screen;\n@import 'c.css';\nx{y:z}\n",
+		);
+		// The minifier keeps the last of two equal imports, which would put `q`
+		// in front of `p`.
+		let css = bundle(&entry, &[]).unwrap().css;
+		let expected = format!(
+			"@import 'data:text/css;base64,{}' screen;\n@import 'data:text/css;base64,{}' screen;\n@import url(https://example.com/c.css);\n",
+			base64(b"@layer p, q"),
+			base64(b"@layer q, p"),
+		);
+		assert!(css.starts_with(&expected), "{css}");
+	}
+
+	#[test]
+	fn a_condition_around_a_remote_import_with_a_layer_is_around_the_layer() {
+		let dir = Dir::new("remote-layer-in-condition");
+		dir.write(
+			"a.css",
+			"@import url(https://example.com/a.css) layer(p);\n",
+		);
+		let entry = dir.write("main.css", "@import 'a.css' print;\nx{y:z}\n");
+		// The other way round, `p` would be declared on a screen too.
+		let css = bundle(&entry, &[]).unwrap().css;
+		let expected = format!(
+			"@import 'data:text/css;base64,{}' print;\n",
+			base64(b"@import url(https://example.com/a.css) layer(p)"),
+		);
+		assert!(css.starts_with(&expected), "{css}");
 	}
 
 	#[test]
