@@ -8,13 +8,14 @@ import {
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 
 import { DataFiles, RETRY_AFTER_FAILURE_MS } from './data-files.js';
 import { stampOf } from './data-stamp.js';
+import { waitFor } from './wait-for.test-util.js';
 
 let dir = '';
 let clock = 1_000_000;
@@ -374,15 +375,369 @@ describe('the dev server', () => {
 		runs = [];
 
 		const early = files.refresh();
-		await new Promise((resolve) => setTimeout(resolve, 5));
+		// The first run is going once it was asked for: a release before that does nothing, and
+		// `early` would never settle.
+		await waitFor(() => expect(runs).toEqual(['a']));
 		const late = files.refresh();
 		release();
 		await early;
-		await new Promise((resolve) => setTimeout(resolve, 5));
-		release();
 		await late;
 
 		expect(files.executed()).toEqual({ a: { value: 2 } });
+	});
+
+	test('a request that comes while a run is going runs again what changed after that run began', async () => {
+		const read = path.join(dir, 'rates.csv');
+		writeFileSync(read, 'x');
+		let release: () => void = () => {};
+		let started: () => void = () => {};
+		const second = new Promise<void>((resolve) => {
+			started = resolve;
+		});
+		let calls = 0;
+		const plan = planOf('a');
+		writeFileSync(plan.modules[0]!.source, 'x');
+		const files = new DataFiles(plan, {
+			root: dir,
+			now: () => clock,
+			run: async (file) => {
+				runs.push(file.key);
+				calls += 1;
+				const call = calls;
+				// What the file was when the run read it, as the process of a data file reports it.
+				const reads = [{ path: read, stamp: await stampOf(read) }];
+				if (call === 2) {
+					await new Promise<void>((resolve) => {
+						release = resolve;
+						started();
+					});
+				}
+				return done(call, { reads });
+			},
+		});
+		await files.start();
+		runs = [];
+
+		writeFileSync(read, 'xx');
+		const early = files.refresh();
+		await second;
+		writeFileSync(read, 'xxx');
+		const late = files.refresh();
+		release();
+		await early;
+		expect(await late).toBe(true);
+
+		expect(runs).toEqual(['a', 'a']);
+		expect(files.executed()).toEqual({ a: { value: 3 } });
+	});
+
+	test.each([
+		['the data file itself', path.join('data', 'a.ts')],
+		['a module it imports', 'lib.ts'],
+	])(
+		'a save made while a file runs is seen by the next request: %s',
+		async (_, saved) => {
+			const source = path.join(dir, 'data', 'a.ts');
+			const imported = path.join(dir, 'lib.ts');
+			writeFileSync(source, 'x');
+			writeFileSync(imported, 'x');
+			const [made] = planOf('a').modules;
+			const plan = {
+				...planOf('a'),
+				modules: [{ ...made!, sources: [source, imported] }],
+			};
+			let calls = 0;
+			const files = new DataFiles(plan, {
+				root: dir,
+				replan: () => plan,
+				now: () => clock,
+				run: (file) => {
+					runs.push(file.key);
+					calls += 1;
+					// Saved while the second run is going, which the first save asked for.
+					if (calls === 2) {
+						writeFileSync(path.join(dir, saved), 'saved while it ran');
+					}
+					return Promise.resolve(done(calls));
+				},
+			});
+			await files.start();
+			writeFileSync(source, 'xx');
+			await files.refresh();
+			runs = [];
+
+			expect(await files.refresh()).toBe(true);
+
+			expect(runs).toEqual(['a']);
+			expect(files.executed()).toEqual({ a: { value: 3 } });
+		},
+	);
+
+	test('a save made while the plan is made again is seen by the next request', async () => {
+		const source = path.join(dir, 'data', 'a.ts');
+		const imported = path.join(dir, 'lib.ts');
+		writeFileSync(source, 'x');
+		writeFileSync(imported, 'x');
+		const [made] = planOf('a').modules;
+		const plan = { ...planOf('a'), modules: [{ ...made!, sources: [source, imported] }] };
+		let calls = 0;
+		let savesWhileCompiled = false;
+		const files = new DataFiles(plan, {
+			root: dir,
+			replan: () => {
+				// The core compiles the data files here: what it read is from before the save.
+				if (savesWhileCompiled) {
+					savesWhileCompiled = false;
+					writeFileSync(imported, 'saved while it was compiled');
+				}
+				return plan;
+			},
+			now: () => clock,
+			run: (file) => {
+				runs.push(file.key);
+				calls += 1;
+				return Promise.resolve(done(calls));
+			},
+		});
+		await files.start();
+		writeFileSync(source, 'xx');
+		savesWhileCompiled = true;
+		await files.refresh();
+		runs = [];
+
+		expect(await files.refresh()).toBe(true);
+
+		expect(runs).toEqual(['a']);
+		expect(files.executed()).toEqual({ a: { value: 3 } });
+	});
+
+	test.each([
+		['the same directory', 'data', 'data'],
+		['a directory that the config names now', 'data', 'data2'],
+	])(
+		'a data file added while the plan is made again is seen by the next request: %s',
+		async (_, from, to) => {
+			mkdirSync(path.join(dir, to), { recursive: true });
+			const at = (name: string, ...keys: string[]): DataPlan => ({
+				...planOf(...keys),
+				dataDir: path.join(dir, name),
+				modules: planOf(...keys).modules.map((module) => {
+					const source = path.join(dir, name, `${module.key}.ts`);
+					return { ...module, source, sources: [source] };
+				}),
+			});
+			writeFileSync(path.join(dir, from, 'a.ts'), 'x');
+			writeFileSync(path.join(dir, to, 'a.ts'), 'x');
+			const added = path.join(dir, to, 'b.ts');
+			outcomes['a'] = [done(1)];
+			outcomes['b'] = [done(2)];
+			const files = new DataFiles(at(from, 'a'), {
+				root: dir,
+				replan: () => {
+					// The core reads the directory first: a file that comes after that is not in the plan.
+					const plan = existsSync(added) ? at(to, 'a', 'b') : at(to, 'a');
+					writeFileSync(added, 'x');
+					return plan;
+				},
+				now: () => clock,
+				run,
+			});
+			await files.start();
+			await files.reload();
+			expect(Object.keys(files.executed())).toEqual(['a']);
+
+			expect(await files.refresh()).toBe(true);
+
+			expect(files.executed()).toEqual({ a: { value: 1 }, b: { value: 2 } });
+		},
+	);
+
+	test('a file that writes to what it is made of runs for every request: a save would look the same', async () => {
+		const imported = path.join(dir, 'lib.ts');
+		writeFileSync(imported, '');
+		const [made] = planOf('a').modules;
+		const plan = {
+			...planOf('a'),
+			modules: [{ ...made!, sources: [made!.source, imported] }],
+		};
+		writeFileSync(made!.source, 'x');
+		const files = new DataFiles(plan, {
+			root: dir,
+			replan: () => plan,
+			now: () => clock,
+			run: (file) => {
+				runs.push(file.key);
+				// Longer each time: a file system can give two writes in a row the same time.
+				writeFileSync(imported, 'x'.repeat(runs.length));
+				return Promise.resolve(done(1));
+			},
+		});
+
+		await files.start();
+		await files.refresh();
+		await files.refresh();
+
+		expect(runs).toEqual(['a', 'a', 'a']);
+	});
+
+	test('a file that writes to what it read with `readFile` runs for every request too', async () => {
+		const read = path.join(dir, 'rates.csv');
+		writeFileSync(read, '');
+		const plan = planOf('a');
+		writeFileSync(plan.modules[0]!.source, 'x');
+		const files = new DataFiles(plan, {
+			root: dir,
+			now: () => clock,
+			run: async (file) => {
+				runs.push(file.key);
+				const reads = [{ path: read, stamp: await stampOf(read) }];
+				writeFileSync(read, 'x'.repeat(runs.length));
+				return done(1, { reads });
+			},
+		});
+
+		await files.start();
+		await files.refresh();
+		await files.refresh();
+
+		expect(runs).toEqual(['a', 'a', 'a']);
+	});
+
+	test('the requests that come while a file runs share the one run after it, also when each run asks for another', async () => {
+		const imported = path.join(dir, 'lib.ts');
+		writeFileSync(imported, '');
+		const [made] = planOf('a').modules;
+		const plan = {
+			...planOf('a'),
+			modules: [{ ...made!, sources: [made!.source, imported] }],
+		};
+		writeFileSync(made!.source, 'x');
+		const releases: (() => void)[] = [];
+		const files = new DataFiles(plan, {
+			root: dir,
+			replan: () => plan,
+			now: () => clock,
+			run: async (file) => {
+				runs.push(file.key);
+				writeFileSync(imported, 'x'.repeat(runs.length));
+				const nth = runs.length;
+				// The two runs the requests below come in. Any more goes on by itself, so that one too
+				// many is counted and is not waited for.
+				if (nth === 2 || nth === 3) {
+					await new Promise<void>((resolve) => {
+						releases.push(resolve);
+					});
+				}
+				return done(nth);
+			},
+		});
+		await files.start();
+
+		const first = files.refresh();
+		await waitFor(() => expect(releases).toHaveLength(1));
+		const second = Array.from({ length: 10 }, () => files.refresh());
+		releases[0]!();
+		await first;
+		await waitFor(() => expect(releases).toHaveLength(2));
+		// These come while the second run is going, and have to see what is saved during it.
+		const third = Array.from({ length: 10 }, () => files.refresh());
+		releases[1]!();
+		expect(await Promise.all(second)).toEqual(second.map(() => true));
+		await Promise.all(third);
+
+		expect(runs).toHaveLength(4);
+		expect(files.executed()).toEqual({ a: { value: 4 } });
+	});
+
+	test('a save made while a file runs and fails is seen by the next request', async () => {
+		const plan = planOf('a');
+		const { source } = plan.modules[0]!;
+		writeFileSync(source, 'x');
+		let calls = 0;
+		const files = new DataFiles(plan, {
+			root: dir,
+			replan: () => plan,
+			now: () => clock,
+			run: () => {
+				calls += 1;
+				if (calls > 1) {
+					return Promise.resolve(done('repaired'));
+				}
+				writeFileSync(source, 'repaired while it ran');
+				return Promise.resolve({ ok: false, message: 'broken', reads: [] });
+			},
+		});
+		await files.start();
+
+		expect(await files.refresh()).toBe(true);
+		expect(files.executed()).toEqual({ a: { value: 'repaired' } });
+	});
+
+	test.each([
+		['while the file runs', 0],
+		// One more file than can run at once, so that the last one waits.
+		['while the file waits for its turn', availableParallelism()],
+	])(
+		'a save made during a build is seen by the server that starts after it: %s',
+		async (_, before) => {
+			const plan = planOf(...Array.from({ length: before + 1 }, (__, i) => `k${i}`));
+			for (const module of plan.modules) {
+				writeFileSync(module.source, 'x');
+			}
+			const last = plan.modules.at(-1)!;
+			const files = () =>
+				new DataFiles(plan, {
+					root: dir,
+					replan: () => plan,
+					now: () => clock,
+					run: (file) => {
+						// The first file to run saves the last one, which was compiled before.
+						if (runs.length === 0) {
+							writeFileSync(last.source, 'saved during the build');
+						}
+						runs.push(file.key);
+						return Promise.resolve(done(1));
+					},
+				});
+			await files().runAll();
+			runs = ['the build is over'];
+
+			await files().start();
+
+			expect(runs).toEqual(['the build is over', last.key]);
+		},
+	);
+
+	test('a save made while a file waits for its turn to run is seen by the next request', async () => {
+		// One more file than can run at once, so that the last one waits.
+		const plan = planOf(
+			...Array.from({ length: availableParallelism() + 1 }, (_, i) => `k${i}`),
+		);
+		for (const module of plan.modules) {
+			writeFileSync(module.source, 'x');
+		}
+		const last = plan.modules.at(-1)!;
+		let saved = false;
+		const files = new DataFiles(plan, {
+			root: dir,
+			replan: () => plan,
+			now: () => clock,
+			run: (file) => {
+				runs.push(file.key);
+				// Saved while the first file runs: the plan made of the last one is from before.
+				if (!saved) {
+					saved = true;
+					writeFileSync(last.source, 'saved while it waited');
+				}
+				return Promise.resolve(done(1));
+			},
+		});
+		await files.start();
+		runs = [];
+
+		await files.refresh();
+
+		expect(runs).toEqual([last.key]);
 	});
 
 	test('a failure that is followed by the same value tells the core nothing', async () => {

@@ -6,7 +6,12 @@
  * output is not a result a program reads. The exit code is 0 when the sync ended (changes
  * applied, none to apply, or declined at the question), 1 when it failed or applied nothing for
  * a reason (the script failed, what it returned cannot be applied, the core refused, there are
- * changes and nobody could confirm them), and 130 when it was cancelled with Ctrl-C.
+ * changes and nobody could confirm them), and 130 when it was cancelled with Ctrl-C. SIGTERM and
+ * SIGHUP (the terminal was closed) cancel it too, and the code is 143 or 129: without a handler
+ * they would end kamado at once, and the script's process would be left to find that out by
+ * itself. A signal that came before anything was applied gives its code also when there was
+ * nothing to apply or the answer was no; one that comes once the changes have been applied leaves
+ * the code 0: saying 143 would read as nothing applied.
  */
 import type { Run } from './runner.js';
 import type { SyncChange, SyncChangeKind, SyncSummary } from './types.js';
@@ -52,6 +57,12 @@ export interface SyncCommandContext {
 	readonly interactive: boolean;
 	/** Asks a question on the terminal and gives the answer typed. Rejects when the question is cancelled. */
 	readonly ask: (question: string) => Promise<string>;
+	/**
+	 * Called when a signal stops the command: the question `ask` waits on is to be cancelled, so
+	 * that it rejects (a signal does not end it by itself), and a reader of the output that went
+	 * with the terminal is no longer a failure. A context that needs neither leaves it out.
+	 */
+	readonly onStop?: () => void;
 	/** The run that does the work (default: {@link runSync}). */
 	readonly run?: (
 		configPath: string,
@@ -59,6 +70,13 @@ export interface SyncCommandContext {
 		options: SyncRun,
 	) => Promise<SyncReport>;
 }
+
+/** The signals that cancel a sync, each with what a shell reports of it: 128 + its number. */
+const STOP_SIGNALS = [
+	['SIGINT', 130],
+	['SIGTERM', 143],
+	['SIGHUP', 129],
+] as const;
 
 /** The most changes the confirmation lists before it says how many more there are. */
 const MAX_LISTED = 200;
@@ -178,6 +196,46 @@ function nothingDone(direction: 'import' | 'export' | undefined): string {
 }
 
 /**
+ * The files of a warning as one text.
+ * @param files - The files, relative to `dir.input`
+ * @param all - Names every one of them, and not {@link MAX_NAMED} with a count of the rest
+ */
+function namedFiles(files: readonly string[], all: boolean): string {
+	const named = (all ? files : files.slice(0, MAX_NAMED)).map((file) =>
+		showControls(file),
+	);
+	const more =
+		!all && files.length > MAX_NAMED ? `, and ${files.length - MAX_NAMED} more` : '';
+	return `${named.join(', ')}${more}`;
+}
+
+/**
+ * What to do with the files after an import. `git reset` is not what undoes it: without `--hard`
+ * it leaves the files as they are, and `--hard` also loses the changes that are not of the sync
+ * and keeps the files the sync added. Why what git cannot bring back is said again: with `--yes`
+ * the warning of the confirmation was not shown, and `git restore` does not give back what a
+ * file held that was not committed.
+ * @param summary - What the sync applied
+ */
+function afterApply(summary: SyncSummary): string {
+	if (summary.gitDidNotAnswer === true) {
+		return 'git failed or did not answer in time before the apply, so it is not known which files git can bring back. Check git status before you use git restore.';
+	}
+	if (summary.gitUnavailable === true) {
+		return 'git cannot bring the files back (git is not installed, this is not a repository, or nothing is committed yet).';
+	}
+	const undo =
+		'Look at them with git diff and git status. To undo, use git restore for the changed and deleted files, and delete the files that were added.';
+	const { length } = summary.unsaved;
+	if (length === 0) {
+		return undo;
+	}
+	const one = length === 1;
+	// Every name: there is no other place to read them after the apply.
+	return `${undo}\nwarning: git cannot bring back what ${length} ${one ? 'file' : 'files'} held before (not committed, or ignored; paths from dir.input): ${namedFiles(summary.unsaved, true)}. git restore on ${one ? 'it' : 'them'} also discards the changes that were not committed. Leave untracked and ignored files out of git restore: it fails on them. Before you delete an added file, check that it is not where ${one ? 'that file' : 'one of them'} was moved to: it may be the only copy.`;
+}
+
+/**
  * The summary as the text the confirmation shows.
  * @param summary - What the sync would change
  * @param review - Which way the sync goes (default: an import, which changes the site)
@@ -220,20 +278,17 @@ export function summaryText(
 			`... and ${total - listed.length} more (${kindsText(tally(summary.changes.slice(listed.length)))}; ${options.out === undefined ? 'all of them: --out <file>' : `all of them are in ${showControls(options.out)}`})`,
 		);
 	}
-	if (summary.gitUnavailable === true) {
+	if (summary.gitDidNotAnswer === true) {
 		lines.push(
-			'warning: git cannot bring these changes back (this is not a repository, or nothing is committed yet)',
+			'warning: git failed or did not answer in time, so it is not known whether these changes can be brought back (check them with git status before you apply them)',
+		);
+	} else if (summary.gitUnavailable === true) {
+		lines.push(
+			'warning: git cannot bring these changes back (this is not a repository, nothing is committed yet, or git is not installed)',
 		);
 	} else if (summary.unsaved.length > 0) {
-		const named = (all ? summary.unsaved : summary.unsaved.slice(0, MAX_NAMED)).map(
-			(file) => showControls(file),
-		);
-		const more =
-			!all && summary.unsaved.length > MAX_NAMED
-				? `, and ${summary.unsaved.length - MAX_NAMED} more`
-				: '';
 		lines.push(
-			`warning: ${summary.unsaved.length} ${summary.unsaved.length === 1 ? 'file has changes' : 'files have changes'} that git cannot bring back (not committed, or ignored): ${named.join(', ')}${more}`,
+			`warning: ${summary.unsaved.length} ${summary.unsaved.length === 1 ? 'file has changes' : 'files have changes'} that git cannot bring back (not committed, or ignored): ${namedFiles(summary.unsaved, all)}`,
 		);
 	}
 	return `${lines.join('\n')}\n`;
@@ -266,15 +321,25 @@ export async function syncCommand(
 	const configPath = context.resolveConfig();
 	const run = context.run ?? runSync;
 	let running: Run | undefined;
-	let interrupted = false;
+	// The exit code of a sync that a signal or Ctrl-C stopped; unset while nothing did.
+	let stopped: number | undefined;
 	// Known once the script has been read and the changes are to be confirmed: a failure before that
 	// cannot say whether it was an import or an export.
 	let direction: 'import' | 'export' | undefined;
-	const onSigint = (): void => {
-		interrupted = true;
-		running?.cancel();
+	const listening = STOP_SIGNALS.map(([signal, code]) => {
+		const stop = (): void => {
+			stopped = code;
+			running?.cancel();
+			context.onStop?.();
+		};
+		process.on(signal, stop);
+		return [signal, stop] as const;
+	});
+	const unlisten = (): void => {
+		for (const [signal, stop] of listening) {
+			process.off(signal, stop);
+		}
 	};
-	process.on('SIGINT', onSigint);
 	try {
 		const report = await run(configPath, target, {
 			// With `--out` the run is not told yes: the file is written when it asks, which is the
@@ -319,6 +384,9 @@ export async function syncCommand(
 				}
 				let answer: string;
 				try {
+					if (stopped !== undefined) {
+						throw new Error('stopped before the question');
+					}
 					answer = await context.ask(
 						review?.direction === 'export'
 							? review.diffed
@@ -328,7 +396,7 @@ export async function syncCommand(
 					);
 				} catch {
 					// Ctrl-C at the question is a cancel, as it is while the script runs.
-					interrupted = true;
+					stopped ??= 130;
 					throw new SyncError('cancelled', 'the sync was cancelled');
 				}
 				return /^y(?:es)?$/iu.test(answer.trim());
@@ -341,7 +409,8 @@ export async function syncCommand(
 						? 'No changes: what is outside is what the site has.\n'
 						: 'No changes: the pages are what the script returned.\n',
 				);
-				return 0;
+				// A signal that came after the script returned is still what ended the command.
+				return stopped ?? 0;
 			}
 			case 'declined': {
 				context.write(
@@ -349,7 +418,7 @@ export async function syncCommand(
 						? 'Nothing was written.\n'
 						: 'Nothing was applied.\n',
 				);
-				return 0;
+				return stopped ?? 0;
 			}
 			case 'applied': {
 				const total = report.summary.changes.length;
@@ -358,19 +427,19 @@ export async function syncCommand(
 						? total > 0
 							? `Wrote ${total} ${total === 1 ? 'change' : 'changes'} outside.\n`
 							: `Wrote ${report.count} ${report.count === 1 ? 'page' : 'pages'} outside.\n`
-						: `Applied ${total} ${total === 1 ? 'change' : 'changes'}. Look at them with git diff, and git reset what you do not want.\n`,
+						: `Applied ${total} ${total === 1 ? 'change' : 'changes'}. ${afterApply(report.summary)}\n`,
 				);
 				return 0;
 			}
 		}
 	} catch (error) {
-		if (interrupted) {
+		if (stopped !== undefined) {
 			context.write(
 				error instanceof SyncError && error.phase === 'write'
 					? `${styleText('bold', 'Cancelled.')} The script was writing: what is outside may be half written. The site was not changed.\n`
 					: `${styleText('bold', 'Cancelled.')} ${nothingDone(direction)}\n`,
 			);
-			return 130;
+			return stopped;
 		}
 		if (!(error instanceof SyncError)) {
 			throw error;
@@ -416,6 +485,6 @@ export async function syncCommand(
 		}
 		return error.kind === 'cancelled' ? 130 : 1;
 	} finally {
-		process.off('SIGINT', onSigint);
+		unlisten();
 	}
 }

@@ -28,6 +28,52 @@ describe('the messages', () => {
 	);
 });
 
+describe('what is said after an import', () => {
+	test.each([
+		['en', en],
+		['ja', ja],
+	])('%s tells git status and git restore, and not git reset', (_, messages) => {
+		expect(messages['sync.applied']).toContain('git diff');
+		expect(messages['sync.applied']).toContain('git status');
+		expect(messages['sync.applied']).toContain('git restore');
+		expect(messages['sync.applied']).not.toContain('git reset');
+	});
+	test.each([
+		['en', en],
+		['ja', ja],
+	])('%s names no git command where git cannot bring it back', (_, messages) => {
+		expect(messages['sync.appliedNoGit']).not.toMatch(
+			/git (?:diff|status|restore|reset)/,
+		);
+	});
+});
+
+describe('what is said of the files git cannot bring back', () => {
+	test('says what git restore does to them', () => {
+		expect(en['sync.appliedUnsaved']).toContain(
+			'git restore on them also discards the changes that were not committed',
+		);
+		expect(en['sync.appliedUnsaved']).toContain(
+			'Leave untracked and ignored files out of git restore',
+		);
+		expect(ja['sync.appliedUnsaved']).toContain(
+			'未追跡のファイルと git の対象外のファイルは git restore に指定しないでください',
+		);
+		expect(ja['sync.appliedUnsaved']).toContain(
+			'これらに git restore を使うと、コミットされていない変更も失われます',
+		);
+	});
+});
+
+describe('what is said when git did not answer', () => {
+	test('says to look with git status', () => {
+		for (const messages of [en, ja]) {
+			expect(messages['sync.appliedGitDidNotAnswer']).toContain('git status');
+			expect(messages['sync.gitDidNotAnswer']).toContain('git status');
+		}
+	});
+});
+
 describe('translator', () => {
 	test('fills the values in', () => {
 		expect(translator('en')('app.saved', { key: 'title' })).toBe('title saved');

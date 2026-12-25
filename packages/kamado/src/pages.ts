@@ -101,23 +101,51 @@ export interface PageMap {
 }
 
 /**
- * The text of the map, as the core wrote it (compact JSON). The CLI writes it as it is; `pages()` reads it.
+ * The list of the pages as the core wrote it, and what a caller that only writes it asks of it.
+ */
+export interface PageMapText {
+	/** The JSON text of a {@link PageMap}, in one line, as the core wrote it. */
+	readonly text: string;
+	/** How many pages the list has. */
+	readonly count: number;
+	/** The warnings of the plan (the same as `warnings` in `text`). */
+	readonly warnings: readonly string[];
+}
+
+/**
+ * The text of the map, as the core wrote it (compact JSON), with its count and warnings that the
+ * core hands over apart from it. The CLI writes the text as it is and tells the count and the
+ * warnings without reading it (the list of a hundred thousand pages is tens of megabytes);
+ * `pages()` is the one that reads it.
  * @param configPath - Absolute path of the config file
  * @param options - Plan switches
- * @returns The JSON text of a {@link PageMap}
+ * @returns The JSON text of a {@link PageMap}, how many pages it has and the warnings of the plan
  * @throws {Error} on a configuration or plan error, or when `options` has a key that is not in
  * {@link PAGES_OPTION_KEYS} (`unknown option: <key>`)
  * @example
  * ```ts
- * const text = pagesJson('/site/kamado.config.jsonc', { incremental: true });
+ * const { text, count, warnings } = pagesJson('/site/kamado.config.jsonc', {
+ * 	incremental: true,
+ * });
  * ```
  */
-export function pagesJson(configPath: string, options: PagesOptions = {}): string {
+export function pagesJson(configPath: string, options: PagesOptions = {}): PageMapText {
 	assertKnownOptions(options, PAGES_OPTION_KEYS);
-	return native().pages(
+	const answer = native().pages(
 		configPath,
 		JSON.stringify({ incremental: options.incremental, cacheDir: options.cacheDir }),
 	);
+	// An addon of another build answers with a string: say so, not `JSON.parse(undefined)`.
+	if (typeof answer !== 'object' || typeof answer.summary !== 'string') {
+		throw new TypeError(
+			'the native addon does not answer pages with { summary, map }: it is not the build of this package',
+		);
+	}
+	const { count, warnings } = JSON.parse(answer.summary) as {
+		count: number;
+		warnings: string[];
+	};
+	return { text: answer.map, count, warnings };
 }
 
 /**
@@ -128,7 +156,7 @@ export function pagesJson(configPath: string, options: PagesOptions = {}): strin
  * so it does not wait for a build. `targets` does not apply; every page of the plan is listed.
  *
  * The plan is one synchronous call of the core, so the event loop is blocked while it runs
- * (about a second and a half for 100,000 pages when the plan cache is warm, longer when it is
+ * (about a second for 100,000 pages when the plan cache is warm, longer when it is
  * not): the promise is the shape of `build()`, not a promise that the loop stays free.
  * @param configPath - Absolute path of the config file
  * @param options - Plan switches
@@ -147,5 +175,5 @@ export function pagesJson(configPath: string, options: PagesOptions = {}): strin
 export function pages(configPath: string, options: PagesOptions = {}): Promise<PageMap> {
 	// The plan is one synchronous call of the core. The promise is the shape of `build()`, and
 	// an error of the core is a rejection, not a throw before the caller can `catch` it.
-	return Promise.try(() => JSON.parse(pagesJson(configPath, options)) as PageMap);
+	return Promise.try(() => JSON.parse(pagesJson(configPath, options).text) as PageMap);
 }

@@ -191,7 +191,10 @@ export interface PageDiff {
 	readonly meta?: Readonly<Record<string, CellDiff>>;
 }
 
-/** What `POST /api/diff` answers (`null` when there is no commit to compare with). */
+/**
+ * What `POST /api/diff` answers (`null` when there is no commit to compare with, or `git` did not
+ * answer in time).
+ */
 export interface Diffs {
 	/** The commit the pages were compared with, by its id in full. */
 	readonly head: { readonly oid: string };
@@ -264,6 +267,8 @@ export interface SyncState {
 		readonly total: number;
 		readonly unsaved: { readonly total: number; readonly listed: readonly string[] };
 		readonly gitUnavailable: boolean;
+		/** git did not answer: whether it can bring the files back is not known. */
+		readonly gitDidNotAnswer?: boolean;
 	};
 	readonly applied?: { readonly count: number };
 	readonly refused?: {

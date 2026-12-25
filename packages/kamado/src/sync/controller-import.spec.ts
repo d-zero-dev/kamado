@@ -6,10 +6,19 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import {
+	afterAll,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	test,
+	vi,
+	onTestFinished,
+} from 'vitest';
 
 import { createUiApp, TOKEN_HEADER } from '../ui/app.js';
-
+import { waitFor } from '../wait-for.test-util.js';
 import {
 	createSyncController,
 	MAX_CHANGES,
@@ -102,7 +111,7 @@ function controllerOf(
  */
 async function finished(sync: SyncController, id: string): Promise<SyncState> {
 	let state: SyncState | null = null;
-	await vi.waitFor(() => {
+	await waitFor(() => {
 		state = sync.state(id, 0);
 		expect(state?.status).not.toBe('running');
 	});
@@ -420,6 +429,16 @@ describe('review and apply (import)', () => {
 		});
 	});
 
+	test('tells the screen that git did not answer', async () => {
+		writeFileSync(path.join(dir, 'git'), '#!/bin/sh\nkill -9 $$\n', { mode: 0o755 });
+		vi.stubEnv('PATH', dir);
+		onTestFinished(() => void vi.unstubAllEnvs());
+		const sync = controllerOf({ gone: 'export default { read: async () => [] };' });
+		const id = started(sync, 'gone');
+		const done = await finished(sync, id);
+		expect(done.summary).toMatchObject({ gitUnavailable: true, gitDidNotAnswer: true });
+	});
+
 	test('applies what was shown, once, and tells how many edits were made', async () => {
 		const sync = controllerOf(REVIEW);
 		const id = started(sync, 'mixed');
@@ -579,14 +598,11 @@ describe('with the controller of the sync behind the routes (import)', () => {
 		expect(run.status).toBe(202);
 		const { id } = (await run.json()) as { id: string };
 		let state: { status: string; log: { message: string }[] } | undefined;
-		for (let i = 0; i < 100; i += 1) {
+		await waitFor(async () => {
 			const response = await app.request(`/api/sync/state?id=${id}&after=0`, GET);
 			state = (await response.json()) as typeof state;
-			if (state?.status !== 'running') {
-				break;
-			}
-			await new Promise((resolve) => setTimeout(resolve, 50));
-		}
+			expect(state?.status).not.toBe('running');
+		});
 		expect(state?.status).toBe('review');
 		expect(state?.log.map((line) => line.message)).toEqual(['hello']);
 		const changes = await app.request(`/api/sync/changes?id=${id}&kind=deleted`, GET);

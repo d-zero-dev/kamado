@@ -24,6 +24,7 @@
 //! implied `<tbody>`), is kept on purpose: it is what the existing sites'
 //! output was generated with.
 
+use crate::counters;
 use crate::dom::{Attr, Doctype, Document, Element, NodeId, ROOT};
 use crate::entities::{self, Context};
 
@@ -82,16 +83,24 @@ fn is_void(name: &str) -> bool {
 	matches!(
 		name,
 		"area"
-			| "base" | "basefont"
-			| "br" | "col"
+			| "base"
+			| "basefont"
+			| "br"
+			| "col"
 			| "command"
-			| "embed" | "frame"
-			| "hr" | "img"
-			| "input" | "isindex"
+			| "embed"
+			| "frame"
+			| "hr"
+			| "img"
+			| "input"
+			| "isindex"
 			| "keygen"
-			| "link" | "meta"
-			| "param" | "source"
-			| "track" | "wbr"
+			| "link"
+			| "meta"
+			| "param"
+			| "source"
+			| "track"
+			| "wbr"
 	)
 }
 
@@ -156,9 +165,12 @@ pub(crate) fn is_js_space(c: char) -> bool {
 		c,
 		'\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
 			..='\u{200A}'
-				| '\u{2028}' | '\u{2029}'
-				| '\u{202F}' | '\u{205F}'
-				| '\u{3000}' | '\u{FEFF}'
+				| '\u{2028}'
+				| '\u{2029}'
+				| '\u{202F}'
+				| '\u{205F}'
+				| '\u{3000}'
+				| '\u{FEFF}'
 	)
 }
 
@@ -727,6 +739,7 @@ impl<'a> Machine<'a> {
 				Some(_) => {}
 			}
 		}
+		counters::bump("pi-end-search");
 		let found = find_subslice(&self.buf[start as usize..], b"?>").map(|p| start + p as isize);
 		self.pi_search = Some((start, found));
 		found

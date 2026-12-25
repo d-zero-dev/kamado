@@ -10,6 +10,8 @@ import path from 'node:path';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 
+import { waitFor } from '../wait-for.test-util.js';
+
 const core = {
 	uiOpen: vi.fn<(configPath: string, optionsJson: string) => string>(),
 	uiServer: vi.fn<(handle: string) => string>(),
@@ -108,18 +110,15 @@ function linesOf(file: string): string[] {
 async function expectStopped(file: string): Promise<void> {
 	const pid = Number(linesOf(file)[0]);
 	expect(pid).toBeGreaterThan(0);
-	await vi.waitFor(
-		() => {
-			let code: string | undefined;
-			try {
-				process.kill(pid, 0);
-			} catch (error) {
-				code = (error as NodeJS.ErrnoException).code;
-			}
-			expect(code).toBe('ESRCH');
-		},
-		{ timeout: 10_000, interval: 25 },
-	);
+	await waitFor(() => {
+		let code: string | undefined;
+		try {
+			process.kill(pid, 0);
+		} catch (error) {
+			code = (error as NodeJS.ErrnoException).code;
+		}
+		expect(code).toBe('ESRCH');
+	});
 }
 
 interface Exporter {
@@ -307,7 +306,7 @@ describe('runSync (export)', () => {
 				started.run = run;
 			},
 		}).catch((error_: unknown) => error_);
-		await vi.waitFor(() => expect(linesOf(out.written)).toEqual(['written']));
+		await waitFor(() => expect(linesOf(out.written)).toEqual(['written']));
 		started.run!.cancel();
 		const error = await failed;
 		expect(error).toBeInstanceOf(SyncError);
@@ -465,7 +464,7 @@ describe('kamado sync (export)', () => {
 		process.removeAllListeners('SIGINT');
 		try {
 			const exited = syncCommand([out.file], {}, ctx);
-			await vi.waitFor(() => expect(linesOf(out.written)).toEqual(['written']));
+			await waitFor(() => expect(linesOf(out.written)).toEqual(['written']));
 			process.emit('SIGINT');
 			expect(await exited).toBe(130);
 		} finally {

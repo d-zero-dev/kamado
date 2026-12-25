@@ -32,14 +32,16 @@ export interface HeadDiff {
 	/**
 	 * The difference of the pages at `urls` from HEAD.
 	 * @param urls - The URLs of the pages
-	 * @returns `null` when there is nothing to compare with (no `git`, no repository, no commit)
+	 * @returns `null` when there is nothing to compare with (no `git`, no repository, no commit),
+	 * and when `git` did not answer in time: then the next call asks it again
 	 */
 	diff(urls: readonly string[]): Promise<DiffAnswer | null>;
 	/**
 	 * Puts a key of a page back as HEAD has it.
 	 * @returns `edit` with the answer of the core (it made the edit, or says why not); `noHead`
-	 * when there is no commit to go back to; `headMoved` when the commit that is checked out is not
-	 * the one the screen compared with (nothing is written then)
+	 * when there is no commit to go back to or `git` did not say what it holds; `headMoved` when
+	 * the commit that is checked out is not the one the screen compared with (nothing is written
+	 * then)
 	 * @param request - What the screen asks for
 	 * @param request.url - The page
 	 * @param request.expect - The hashes of the files the screen read the page from
@@ -178,10 +180,12 @@ export function createHeadDiff(options: {
 	const about = async () => {
 		if (repository === undefined) {
 			const levels = await readLevelsToTop(cwd);
-			if (levels === null) {
+			const format = levels === null ? null : await readObjectFormat(cwd);
+			// Not kept: the next window or edit asks again.
+			if (levels === null || format === null) {
 				return null;
 			}
-			repository = { format: await readObjectFormat(cwd), levels };
+			repository = { format, levels };
 		}
 		return repository;
 	};

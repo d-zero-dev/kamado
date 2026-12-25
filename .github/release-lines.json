@@ -1,0 +1,9 @@
+{
+	"lines": [
+		{ "branch": "dev", "role": "current", "distTag": "latest" },
+		{ "branch": "v1", "role": "previous", "distTag": "legacy-v1" }
+	],
+	"supportMonths": 12,
+	"securityBatchMinutes": 60,
+	"publishCommand": "node scripts/publish-tarballs.mjs"
+}

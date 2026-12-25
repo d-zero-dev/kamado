@@ -4,8 +4,9 @@
 //! a path resolution rule per form, a containment check, a read through the
 //! caller's [`Reader`] (which is where the build records the file as a
 //! dependency), an optional `pick` (the part of the file to use) and a
-//! replacement. Included content is searched for further sites, so includes
-//! nest; a cycle or a nesting deeper than [`MAX_DEPTH`] is an error.
+//! replacement. A node that several rules find is a site of the first of them
+//! only. Included content is searched for further sites, so includes nest; a
+//! cycle or a nesting deeper than [`MAX_DEPTH`] is an error.
 //!
 //! - **ssi** — `<!--#include virtual="/p.html" -->`. The path is relative to
 //!   the output directory (or, with `dir`, to a server document root that is
@@ -121,6 +122,9 @@ pub struct Report {
 	pub warnings: Vec<String>,
 	/// How many includes were read and expanded (nested ones included).
 	pub expansions: usize,
+	/// Whether a file that was read has `@include(` in it, so a comment that the page's
+	/// own text does not have may be in the tree now.
+	pub read_include_comment: bool,
 }
 
 // ----- paths (POSIX strings) -----
@@ -244,66 +248,55 @@ fn closest(doc: &Document, node: NodeId, selector: &Selector) -> Option<NodeId> 
 	None
 }
 
+/// The places of `scope` to expand, in document order. A node goes to the first
+/// rule of the list that finds it: the file of a later one would be read for
+/// nothing and, under `replace: children`, would replace what the first put there.
 fn find_sites(doc: &Document, scope: NodeId, rules: &[Include], bge: &BgeSelectors) -> Vec<Site> {
-	let mut sites = Vec::new();
-	for node in all_nodes(doc, scope) {
-		for (index, rule) in rules.iter().enumerate() {
-			match rule {
-				Include::Ssi { .. } => {
-					if let Some(path) = comment_text(doc, node).and_then(ssi_path) {
-						sites.push(Site {
-							node,
-							path,
-							target: node,
-							rule: index,
-						});
-					}
-				}
-				Include::IncludeComment { .. } => {
-					if let Some(path) = comment_text(doc, node).and_then(include_comment_path) {
-						sites.push(Site {
-							node,
-							path,
-							target: node,
-							rule: index,
-						});
-					}
-				}
-				Include::BurgerEditorImport { .. } => {
-					if bge.import.matches(doc, node)
-						&& let Some(src) = doc
-							.element(node)
-							.and_then(|e| e.attr("src"))
-							.map(str::to_owned)
-						&& let Some(container) = closest(doc, node, &bge.container)
-					{
-						sites.push(Site {
-							node,
-							path: src,
-							target: container,
-							rule: index,
-						});
-					}
-				}
-				Include::Selector { selector, attr, .. } => {
-					if selector.matches(doc, node)
-						&& let Some(path) = doc
-							.element(node)
-							.and_then(|e| e.attr(attr))
-							.map(str::to_owned)
-					{
-						sites.push(Site {
-							node,
-							path,
-							target: node,
-							rule: index,
-						});
-					}
-				}
+	all_nodes(doc, scope)
+		.into_iter()
+		.filter_map(|node| {
+			rules.iter().enumerate().find_map(|(index, rule)| {
+				let (path, target) = site_of(doc, node, rule, bge)?;
+				Some(Site {
+					node,
+					path,
+					target,
+					rule: index,
+				})
+			})
+		})
+		.collect()
+}
+
+/// The path that `rule` reads for `node` and the node the content goes to (to
+/// replace it or, under `replace: children`, its children), if `rule` finds a
+/// place at `node`. Attribute names match without case, as in an HTML document.
+fn site_of(
+	doc: &Document,
+	node: NodeId,
+	rule: &Include,
+	bge: &BgeSelectors,
+) -> Option<(String, NodeId)> {
+	match rule {
+		Include::Ssi { .. } => Some((comment_text(doc, node).and_then(ssi_path)?, node)),
+		Include::IncludeComment { .. } => Some((
+			comment_text(doc, node).and_then(include_comment_path)?,
+			node,
+		)),
+		Include::BurgerEditorImport { .. } => {
+			if !bge.import.matches(doc, node) {
+				return None;
 			}
+			let src = doc.element(node)?.attr_ignore_case("src")?.to_owned();
+			Some((src, closest(doc, node, &bge.container)?))
+		}
+		Include::Selector { selector, attr, .. } => {
+			if !selector.matches(doc, node) {
+				return None;
+			}
+			Some((doc.element(node)?.attr_ignore_case(attr)?.to_owned(), node))
 		}
 	}
-	sites
 }
 
 struct BgeSelectors {
@@ -504,6 +497,9 @@ fn expand(
 				}
 			},
 		};
+		if !report.read_include_comment {
+			report.read_include_comment = may_have_include_comment(&text);
+		}
 		let source = parse(&text);
 		let nodes = match rule {
 			Include::BurgerEditorImport { .. } => burger_nodes(doc, &source, &bge.container),
@@ -568,6 +564,65 @@ fn remove_site(doc: &mut Document, rule: &Include, site: &Site) {
 		}
 		_ => doc.detach(site.node),
 	}
+}
+
+/// A cheap test on a text, which keeps the walk of [`include_comments`] off the trees
+/// that cannot have the comment.
+///
+/// # Example
+///
+/// ```
+/// assert!(kd_html::includes::may_have_include_comment("<!-- @include(/a.html) -->"));
+/// assert!(!kd_html::includes::may_have_include_comment("<p>a</p>"));
+/// ```
+#[must_use]
+pub fn may_have_include_comment(text: &str) -> bool {
+	text.contains("@include(")
+}
+
+/// The `<!-- @include(PATH) -->` comments in `doc` with their paths, in document order:
+/// the comments an [`Include::IncludeComment`] would expand. For a page that has no such
+/// rule, where they stay in the output without a trace of a failure.
+///
+/// # Example
+///
+/// ```
+/// let doc = kd_html::parser::parse("<!-- @include(/a.html) -->");
+/// assert_eq!(kd_html::includes::include_comments(&doc)[0].1, "/a.html");
+/// ```
+#[must_use]
+pub fn include_comments(doc: &Document) -> Vec<(NodeId, String)> {
+	all_nodes(doc, ROOT)
+		.into_iter()
+		.filter_map(|node| {
+			let path = comment_text(doc, node).and_then(include_comment_path)?;
+			Some((node, path))
+		})
+		.collect()
+}
+
+/// The paths of the comments of [`include_comments`] that are still in `doc` (a later
+/// change of the tree may have removed one), each once, in the order given.
+///
+/// # Example
+///
+/// ```
+/// let mut doc = kd_html::parser::parse("<!-- @include(/a.html) --><!-- @include(/a.html) -->");
+/// let comments = kd_html::includes::include_comments(&doc);
+/// assert_eq!(kd_html::includes::paths_still_in(&doc, &comments), ["/a.html"]);
+/// doc.detach(comments[0].0);
+/// doc.detach(comments[1].0);
+/// assert!(kd_html::includes::paths_still_in(&doc, &comments).is_empty());
+/// ```
+#[must_use]
+pub fn paths_still_in(doc: &Document, comments: &[(NodeId, String)]) -> Vec<String> {
+	let mut paths: Vec<String> = Vec::new();
+	for (node, path) in comments {
+		if attached(doc, *node, ROOT) && !paths.contains(path) {
+			paths.push(path.clone());
+		}
+	}
+	paths
 }
 
 /// Expands every include rule in `doc`.
@@ -1218,5 +1273,161 @@ mod tests {
 				"{ignored}"
 			);
 		}
+	}
+
+	fn by_selector(selector: &str, attr: &str, root: &str, replace: Replace) -> Include {
+		Include::Selector {
+			selector: Selector::parse(selector).unwrap(),
+			attr: attr.to_owned(),
+			root: root.to_owned(),
+			pick: None,
+			replace,
+		}
+	}
+
+	#[test]
+	fn the_first_entry_that_finds_a_place_takes_it() {
+		let files = Files::new(&[
+			("/site/one/a.html", "<i>one</i>"),
+			("/site/two/a.html", "<i>two</i>"),
+		]);
+		let html = "<p data-include=\"/a.html\">old</p>";
+		for (replace, from_one, from_two) in [
+			(Replace::Element, "<i>one</i>", "<i>two</i>"),
+			(
+				Replace::Children,
+				"<p data-include=\"/a.html\"><i>one</i></p>",
+				"<p data-include=\"/a.html\"><i>two</i></p>",
+			),
+		] {
+			let one = by_selector("[data-include]", "data-include", "/site/one", replace);
+			let two = by_selector("p[data-include]", "data-include", "/site/two", replace);
+			for (rules, expected, read) in [
+				([one.clone(), two.clone()], from_one, "/site/one/a.html"),
+				([two, one], from_two, "/site/two/a.html"),
+			] {
+				files.reads.borrow_mut().clear();
+				assert_eq!(
+					run(html, &rules, &files).unwrap(),
+					expected,
+					"{replace:?} {read}"
+				);
+				assert_eq!(files.reads.borrow().as_slice(), [read], "{replace:?}");
+			}
+		}
+	}
+
+	#[test]
+	fn a_place_stays_with_the_first_entry_when_its_file_cannot_be_read() {
+		let files = Files::new(&[("/site/two/a.html", "<i>two</i>")]);
+		let html = "<p data-include=\"/a.html\">old</p>";
+		let warning = "cannot include `/a.html`: No such file";
+		for (replace, expected) in [
+			(Replace::Element, ""),
+			(Replace::Children, "<p data-include=\"/a.html\"></p>"),
+		] {
+			for (on_missing, warnings) in [
+				(OnMissing::Silent, vec![]),
+				(OnMissing::Warn, vec![warning.to_owned()]),
+			] {
+				let rules = [
+					by_selector("[data-include]", "data-include", "/site/one", replace),
+					by_selector("p[data-include]", "data-include", "/site/two", replace),
+				];
+				files.reads.borrow_mut().clear();
+				let mut doc = parse(html);
+				let report = apply(&mut doc, &rules, &env(&files, on_missing)).unwrap();
+				let case = format!("{replace:?} {on_missing:?}");
+				assert_eq!(document_html(&doc), expected, "{case}");
+				assert_eq!(report.warnings, warnings, "{case}");
+				assert_eq!(
+					files.reads.borrow().as_slice(),
+					["/site/one/a.html"],
+					"{case}"
+				);
+			}
+		}
+	}
+
+	#[test]
+	fn a_preset_and_a_selector_entry_share_one_place() {
+		let files = Files::new(&[
+			(
+				"/site/bge/a.html",
+				"<div data-bge-container=\"A\">block</div>",
+			),
+			("/site/sel/a.html", "<i>selector</i>"),
+		]);
+		let html = "<div data-bge-container><div data-bgi=\"import\"><bge-import src=\"/a.html\"></bge-import></div></div>";
+		let preset = Include::BurgerEditorImport {
+			root: "/site/bge".to_owned(),
+		};
+		let selector = by_selector("bge-import", "src", "/site/sel", Replace::Children);
+		for (rules, expected, read) in [
+			(
+				[preset.clone(), selector.clone()],
+				"<div data-bge-container=\"A\">block</div>",
+				"/site/bge/a.html",
+			),
+			(
+				[selector, preset],
+				"<div data-bge-container=\"\"><div data-bgi=\"import\"><bge-import src=\"/a.html\"><i>selector</i></bge-import></div></div>",
+				"/site/sel/a.html",
+			),
+		] {
+			files.reads.borrow_mut().clear();
+			assert_eq!(run(html, &rules, &files).unwrap(), expected, "{read}");
+			assert_eq!(files.reads.borrow().as_slice(), [read]);
+		}
+	}
+
+	#[test]
+	fn a_bge_import_without_a_src_is_left_to_the_next_entry() {
+		let files = Files::new(&[("/site/sel/a.html", "<i>selector</i>")]);
+		let html = "<div data-bge-container><div data-bgi=\"import\"><bge-import data-include=\"/a.html\"></bge-import></div></div>";
+		let rules = [
+			Include::BurgerEditorImport {
+				root: "/site/bge".to_owned(),
+			},
+			by_selector("bge-import", "data-include", "/site/sel", Replace::Element),
+		];
+		assert_eq!(
+			run(html, &rules, &files).unwrap(),
+			"<div data-bge-container=\"\"><div data-bgi=\"import\"><i>selector</i></div></div>"
+		);
+		assert_eq!(files.reads.borrow().as_slice(), ["/site/sel/a.html"]);
+	}
+
+	#[test]
+	fn an_element_without_the_attribute_of_an_entry_is_left_to_the_next_one() {
+		let files = Files::new(&[("/site/two/b.html", "<i>b</i>")]);
+		let rules = [
+			by_selector("p", "data-include", "/site/one", Replace::Element),
+			by_selector("p", "data-other", "/site/two", Replace::Element),
+		];
+		assert_eq!(
+			run("<p data-other=\"/b.html\">old</p>", &rules, &files).unwrap(),
+			"<i>b</i>"
+		);
+		assert_eq!(files.reads.borrow().as_slice(), ["/site/two/b.html"]);
+	}
+
+	#[test]
+	fn the_path_attribute_of_a_place_is_found_without_case() {
+		let files = Files::new(&[("/site/src/a.html", "<div data-bge-container=\"A\">a</div>")]);
+		let expected = "<div data-bge-container=\"A\">a</div>";
+		// In capitals in the page, then in the configuration.
+		for (attr, html) in [
+			("data-include", "<p DATA-INCLUDE=\"/a.html\">old</p>"),
+			("DATA-INCLUDE", "<p data-include=\"/a.html\">old</p>"),
+		] {
+			let rule = by_selector("[data-include]", attr, "/site/src", Replace::Element);
+			assert_eq!(run(html, &[rule], &files).unwrap(), expected, "{attr}");
+		}
+		let bge = [Include::BurgerEditorImport {
+			root: "/site/src".to_owned(),
+		}];
+		let html = "<div data-bge-container><div data-bgi=\"import\"><bge-import SRC=\"/a.html\"></bge-import></div></div>";
+		assert_eq!(run(html, &bge, &files).unwrap(), expected);
 	}
 }

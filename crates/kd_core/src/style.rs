@@ -66,8 +66,8 @@ pub struct Built {
 	/// Fingerprints of every file that was read (and of the candidates that
 	/// were probed and missing).
 	pub deps: BTreeMap<String, Dep>,
-	/// A message for each statement of the sources that was left out (see
-	/// [`crate::style_import::Bundle::warnings`]), for the build report.
+	/// What the build report says about statements of the sources: see
+	/// [`crate::style_import::Bundle::warnings`].
 	pub warnings: Vec<String>,
 }
 

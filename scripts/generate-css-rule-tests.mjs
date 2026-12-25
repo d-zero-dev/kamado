@@ -6,7 +6,7 @@
  * another answer is listed in `tests/common/mod.rs` with both answers.
  * The file is overwritten on every run, so a test written by hand goes in
  * `tests/rules_hand.rs`. Run it when the version of cssnano is moved
- * (`docs/v3/development.md`, "v2 の oracle"):
+ * (`docs/v3/development.md`, "v2のoracle"):
  * `node scripts/generate-css-rule-tests.mjs`.
  */
 import { writeFileSync } from 'node:fs';

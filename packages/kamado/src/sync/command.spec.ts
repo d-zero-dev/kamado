@@ -234,6 +234,14 @@ describe('summaryText', () => {
 		expect(summaryText(summary())).not.toContain('warning');
 	});
 
+	test('does not say there is no repository when git did not answer', () => {
+		const text = summaryText(summary({ gitUnavailable: true, gitDidNotAnswer: true }));
+		expect(text).toContain(
+			'warning: git failed or did not answer in time, so it is not known whether these changes can be brought back (check them with git status before you apply them)',
+		);
+		expect(text).not.toContain('not a repository');
+	});
+
 	test('names no more than twenty files of the warning', () => {
 		const unsaved = Array.from({ length: 25 }, (_, i) => `f${i}.html`);
 		const text = summaryText(summary({ unsaved }));
@@ -279,7 +287,95 @@ describe('syncCommand', () => {
 		expect(out.join('')).toContain('1 change:');
 		expect(ctx.ask).toHaveBeenCalledWith('Apply these changes? [y/N] ');
 		expect(out.join('')).toContain('Applied 1 change.');
-		expect(out.join('')).toContain('git reset');
+		// Behavior change: what is said after an import tells git restore, not git reset
+		expect(out.join('')).not.toContain('git reset');
+		// expect(out.join('')).toContain('git reset'); // previous
+	});
+
+	test('tells how to put back what was applied: restore, and delete what was added', async () => {
+		const { ctx, out } = context();
+		await syncCommand(['import'], {}, ctx);
+		expect(out.join('')).toContain(
+			'Applied 1 change. Look at them with git diff and git status. To undo, use git restore for the changed and deleted files, and delete the files that were added.\n',
+		);
+	});
+
+	test.each([
+		['asked', {}],
+		['with --yes, where no warning was shown before', { yes: true }],
+	])('does not tell to use git where git cannot bring it back (%s)', async (_, flags) => {
+		const s = summary({ gitUnavailable: true });
+		const run = vi.fn<Run>(async () => ({
+			kind: 'applied',
+			direction: 'import',
+			summary: s,
+			count: 1,
+		}));
+		const { ctx, out } = context({ run });
+		await syncCommand(['import'], flags, ctx);
+		expect(out.join('')).toBe(
+			'Applied 1 change. git cannot bring the files back (git is not installed, this is not a repository, or nothing is committed yet).\n',
+		);
+	});
+
+	test('tells after the apply that git did not answer, and what to check first', async () => {
+		const run = vi.fn<Run>(async () => ({
+			kind: 'applied',
+			direction: 'import',
+			summary: summary({ gitUnavailable: true, gitDidNotAnswer: true }),
+			count: 1,
+		}));
+		const { ctx, out } = context({ run });
+		await syncCommand(['import'], { yes: true }, ctx);
+		expect(out.join('')).toBe(
+			'Applied 1 change. git failed or did not answer in time before the apply, so it is not known which files git can bring back. Check git status before you use git restore.\n',
+		);
+	});
+
+	test('names every file git cannot bring back after the apply, and what not to delete', async () => {
+		const names = Array.from({ length: 22 }, (_, i) => `f${i}.html`);
+		const run = vi.fn<Run>(async () => ({
+			kind: 'applied',
+			direction: 'import',
+			summary: summary({ unsaved: names }),
+			count: 1,
+		}));
+		const { ctx, out } = context({ run });
+		await syncCommand(['import'], { yes: true }, ctx);
+		const lines = out.join('').split('\n');
+		expect(lines[0]).toContain('use git restore for the changed and deleted files');
+		expect(lines[1]).toBe(
+			`warning: git cannot bring back what 22 files held before (not committed, or ignored; paths from dir.input): ${names.join(', ')}. git restore on them also discards the changes that were not committed. Leave untracked and ignored files out of git restore: it fails on them. Before you delete an added file, check that it is not where one of them was moved to: it may be the only copy.`,
+		);
+		expect(lines).toHaveLength(3);
+	});
+
+	test('says file for one, and spells out what a terminal would obey in its name', async () => {
+		const esc = String.fromCodePoint(27);
+		const run = vi.fn<Run>(async () => ({
+			kind: 'applied',
+			direction: 'import',
+			summary: summary({ unsaved: [`x${esc}.html`] }),
+			count: 1,
+		}));
+		const { ctx, out } = context({ run });
+		await syncCommand(['import'], { yes: true }, ctx);
+		expect(out.join('')).toContain(
+			String.raw`warning: git cannot bring back what 1 file held before (not committed, or ignored; paths from dir.input): x\x1B.html. git restore on it also`,
+		);
+		expect(out.join('')).not.toContain(esc);
+	});
+
+	test('says nothing of git after an export: the files of the site are not changed', async () => {
+		const run = vi.fn<Run>(async () => ({
+			kind: 'applied',
+			direction: 'export',
+			summary: summary({ gitUnavailable: true }),
+			count: 1,
+		}));
+		const { ctx, out } = context({ run });
+		await syncCommand(['export'], {}, ctx);
+		expect(out.join('')).toBe('Wrote 1 change outside.\n');
 	});
 
 	test.each(['y', 'Y', 'yes', ' YES '])('takes %j as a yes', async (answer) => {
@@ -604,3 +700,128 @@ describe('syncCommand', () => {
 });
 
 const listenersBefore = process.listenerCount('SIGINT');
+
+/**
+ * The listeners of a signal that were added since `before` was taken, called as the signal would
+ * call them. The signal itself is not raised: the test runner listens for some of them too.
+ * @param signal - The signal
+ * @param before - The listeners there were before the command ran
+ */
+function raise(signal: NodeJS.Signals, before: readonly NodeJS.SignalsListener[]): void {
+	const added = process
+		.listeners(signal)
+		.filter((listener) => !before.includes(listener));
+	for (const listener of added) {
+		listener(signal);
+	}
+}
+
+describe('a signal that ends a command', () => {
+	test.each([
+		['SIGTERM', 143],
+		['SIGHUP', 129],
+	] as const)(
+		'%s while the script runs cancels it, and the code is %i',
+		async (signal, code) => {
+			const before = process.listeners(signal);
+			const cancel = vi.fn();
+			const { ctx, out } = context({
+				run: vi.fn<Run>(async (_c, _t, options: SyncRun) => {
+					options.onRun?.({ done: new Promise(() => {}), cancel } as never);
+					raise(signal, before);
+					throw new SyncError('cancelled', 'the sync was cancelled');
+				}),
+			});
+			expect(await syncCommand(['import'], {}, ctx)).toBe(code);
+			expect(cancel).toHaveBeenCalled();
+			expect(out.join('')).toContain('Cancelled.');
+			// the listener is taken off again
+			expect(process.listeners(signal)).toEqual(before);
+		},
+	);
+
+	test.each([
+		['SIGTERM', 143],
+		['SIGHUP', 129],
+	] as const)(
+		'%s while an export writes says that what is outside may be half written, and the code is %i',
+		async (signal, code) => {
+			const before = process.listeners(signal);
+			const { ctx, out } = context({
+				run: vi.fn<Run>(async (_c, _t, options: SyncRun) => {
+					options.onRun?.({ done: new Promise(() => {}), cancel: vi.fn() } as never);
+					raise(signal, before);
+					throw new SyncError(
+						'cancelled',
+						'the sync was cancelled while the script wrote',
+						{ phase: 'write' },
+					);
+				}),
+			});
+			expect(await syncCommand(['export'], {}, ctx)).toBe(code);
+			expect(out.join('')).toContain('may be half written');
+		},
+	);
+
+	test('a signal at the question ends the question, and nothing is applied', async () => {
+		const before = process.listeners('SIGTERM');
+		let end: ((error: Error) => void) | undefined;
+		const { ctx, out } = context({
+			// A question that nobody answers: only `onStop` ends it.
+			ask: vi.fn(
+				() =>
+					new Promise<string>((_resolve, reject) => {
+						end = reject;
+						raise('SIGTERM', before);
+					}),
+			),
+			onStop: () => end?.(new Error('aborted')),
+		});
+		expect(await syncCommand(['import'], {}, ctx)).toBe(143);
+		expect(out.join('')).toContain('Cancelled.');
+		expect(out.join('')).not.toContain('Applied');
+	});
+
+	test('a signal before the question means that nothing is asked', async () => {
+		const before = process.listeners('SIGTERM');
+		const ask = vi.fn(async () => 'y');
+		const { ctx } = context({
+			ask,
+			run: vi.fn<Run>(async (_c, _t, options) => {
+				raise('SIGTERM', before);
+				await options.confirm!(summary());
+				return { kind: 'applied', direction: 'import', summary: summary(), count: 1 };
+			}),
+		});
+		expect(await syncCommand(['import'], {}, ctx)).toBe(143);
+		expect(ask).not.toHaveBeenCalled();
+	});
+
+	test.each([
+		['nochange', 143],
+		['declined', 143],
+	] as const)(
+		'after the script returned, a sync that ended in %s has the code of the signal',
+		async (kind, code) => {
+			const before = process.listeners('SIGTERM');
+			const { ctx } = context({
+				run: vi.fn<Run>(async () => {
+					raise('SIGTERM', before);
+					return { kind, direction: 'import', summary: summary() };
+				}),
+			});
+			expect(await syncCommand(['import'], {}, ctx)).toBe(code);
+		},
+	);
+
+	test('a signal that comes when the changes were applied does not say that they were not', async () => {
+		const before = process.listeners('SIGTERM');
+		const { ctx } = context({
+			run: vi.fn<Run>(async () => {
+				raise('SIGTERM', before);
+				return { kind: 'applied', direction: 'import', summary: summary(), count: 1 };
+			}),
+		});
+		expect(await syncCommand(['import'], {}, ctx)).toBe(0);
+	});
+});

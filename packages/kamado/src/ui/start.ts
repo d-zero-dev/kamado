@@ -14,6 +14,7 @@ import { native } from '../native.js';
 import { close as closeServer, listen, listenAddresses } from '../server/listen.js';
 import { openBrowser } from '../server/start.js';
 import { createSyncController, type SyncController } from '../sync/controller.js';
+import { showControlsByLine } from '../sync/terminal.js';
 
 import { createUiApp } from './app.js';
 import { cachedReadGit } from './git.js';
@@ -109,10 +110,12 @@ const UI_DIR = path.dirname(fileURLToPath(import.meta.url));
  * URL, and by its button): files changed by other means appear then, and an edit of a file
  * that changed since it was read is refused rather than written over.
  *
- * On SIGINT and SIGTERM the server stops, the editor is released and the process exits
- * (`start()` of the dev server does the same). Unlike `start()`, a second signal while the
+ * On SIGINT, SIGTERM and SIGHUP (the terminal was closed) the server stops, the script of a sync
+ * is stopped with what it started, the editor is released and the process exits (`start()` of the
+ * dev server stops and exits on SIGINT and SIGTERM). Unlike `start()`, a second signal while the
  * first is still waiting for connections to end releases the editor at once and exits with
- * 1, so that the plan cache is written even when a browser tab keeps its connection open.
+ * 1, so that the plan cache is written even when a browser tab keeps its connection open. A
+ * SIGHUP while already stopping is ignored: a closed terminal can say it twice.
  * @param configPath - Absolute path of `kamado.config.jsonc`
  * @param options - Port, browser and cache options
  * @returns Resolves when the server listens
@@ -144,7 +147,7 @@ export async function ui(
 		released = true;
 		const { warning } = JSON.parse(core.uiClose(handle)) as { warning: string | null };
 		if (warning !== null) {
-			write(`${warning}\n`);
+			write(`${showControlsByLine(warning)}\n`);
 		}
 	};
 
@@ -202,7 +205,7 @@ export async function ui(
 		if (settingsWarning !== null) {
 			// The terminal is the owner's: the file is named in full here, and by its name only
 			// on the screen.
-			write(`warning: ${settingsWarning} (${settingsFile})\n`);
+			write(`${showControlsByLine(`warning: ${settingsWarning} (${settingsFile})`)}\n`);
 		}
 		const roots = {
 			rootDir: path.dirname(configPath),
@@ -273,10 +276,14 @@ export async function ui(
 	);
 
 	let stopping = false;
-	const shutdown = () => {
+	const shutdown = (signal: NodeJS.Signals) => {
 		// What a sync started runs in a process of its own, and must not outlive the editor.
 		sync?.close();
 		if (stopping) {
+			if (signal === 'SIGHUP') {
+				// A closed terminal can say it twice (zsh does, to its jobs): not a second request.
+				return;
+			}
 			// A second signal: the first is waiting on connections that do not end. The
 			// plan cache is still written before the process goes.
 			release();
@@ -285,7 +292,8 @@ export async function ui(
 		stopping = true;
 		void closeServers()
 			.catch((error: unknown) => {
-				write(`${error instanceof Error ? error.message : String(error)}\n`);
+				const message = error instanceof Error ? error.message : String(error);
+				write(`${showControlsByLine(message)}\n`);
 			})
 			.then(() => {
 				release();
@@ -294,6 +302,7 @@ export async function ui(
 	};
 	process.on('SIGINT', shutdown);
 	process.on('SIGTERM', shutdown);
+	process.on('SIGHUP', shutdown);
 
 	if (open) {
 		openBrowser(url);
@@ -304,6 +313,7 @@ export async function ui(
 		close: async () => {
 			process.off('SIGINT', shutdown);
 			process.off('SIGTERM', shutdown);
+			process.off('SIGHUP', shutdown);
 			sync?.close();
 			await closeServers();
 			release();

@@ -4,7 +4,15 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	onTestFinished,
+	test,
+	vi,
+} from 'vitest';
 
 import { createHeadDiff } from './head-diff.js';
 
@@ -219,6 +227,12 @@ describe('createHeadDiff().diff when many files differ', () => {
 			},
 			uiEdit: () => '{}',
 		};
+		// Whether git answers within the time the editor gives it is not what is tested, and
+		// reading 600 files can take longer on a loaded machine: the timer of that limit is held.
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
 		const answer = await createHeadDiff({ cwd: dir, core, handle: 'h1' }).diff(['/']);
 		expect(answer).not.toBeNull();
 		expect(given).toBe(COUNT);

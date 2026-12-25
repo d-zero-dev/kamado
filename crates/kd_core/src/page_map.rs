@@ -3,15 +3,43 @@
 //! metadata of every source merged, `pages.overrides` applied), so the list costs what planning
 //! costs and does not wait for the pages to be built.
 
+#[cfg(test)]
 use kd_jsonc::Value;
 
 use crate::session::{Planned, plan_pages};
 use crate::{BuildOptions, Loaded, Page, Plan};
 
+/// The list of the pages of the plan, as `kamado pages` writes it, and what the caller asks of
+/// it besides its text. See [`page_list`].
+///
+/// # Example
+///
+/// ```no_run
+/// let loaded = kd_core::load("/site/kamado.config.jsonc").unwrap();
+/// let list = kd_core::page_list(&loaded, &kd_core::BuildOptions::default()).unwrap();
+/// list.warnings.iter().for_each(|warning| eprintln!("warning: {warning}"));
+/// println!("{} pages", list.count);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageList {
+	/// The JSON of RFC §14.1, in one line: `{"version":1,"pages":[...],"warnings":[...]}`.
+	pub json: String,
+	/// How many pages the list has.
+	pub count: usize,
+	/// The warnings of the plan (the same as `warnings` in `json`).
+	pub warnings: Vec<String>,
+}
+
 /// Plans the pages of the site and lists them, as the JSON of RFC §14.1: for each page the
 /// fields of its `page` (URL, input and output path, slug, stem and extension), how deep it is
 /// and which directory it hangs from, whether it is virtual, and its merged `meta`, in the
-/// order of the plan (the order of `pages` and `nav()`); then the warnings of the plan.
+/// order of the plan (the order of `pages` and `nav()`); then the warnings of the plan. The
+/// count of the pages and the warnings come with it, so that a caller that only writes the text
+/// (`kamado pages`) has no need to read the text to tell them.
+///
+/// The text is written from the pages of the plan straight into one string: a list of a hundred
+/// thousand pages is tens of megabytes, and building a tree of values for it would copy every
+/// `meta` and hold the pages twice.
 ///
 /// Nothing is rendered or written, except the plan cache of an incremental plan
 /// (`options.incremental` or `build.incremental`). `options.targets` is not read: every page
@@ -26,38 +54,122 @@ use crate::{BuildOptions, Loaded, Page, Plan};
 ///
 /// ```no_run
 /// let loaded = kd_core::load("/site/kamado.config.jsonc").unwrap();
+/// let list = kd_core::page_list(&loaded, &kd_core::BuildOptions::default()).unwrap();
+/// assert!(list.json.starts_with(r#"{"version":1,"pages":["#));
+/// assert_eq!(list.count, 0);
+/// ```
+pub fn page_list(loaded: &Loaded, options: &BuildOptions) -> Result<PageList, String> {
+	let Planned { plan, .. } = plan_pages(loaded, options, None)?;
+	Ok(PageList {
+		json: map_json(&plan),
+		count: plan.pages.len(),
+		warnings: plan.warnings,
+	})
+}
+
+/// The text of the list of the pages of the site, without the count and the warnings that
+/// [`page_list`] returns with it: the JSON of RFC §14.1.
+///
+/// # Errors
+///
+/// As [`page_list`].
+///
+/// # Example
+///
+/// ```no_run
+/// let loaded = kd_core::load("/site/kamado.config.jsonc").unwrap();
 /// let json = kd_core::pages(&loaded, &kd_core::BuildOptions::default()).unwrap();
 /// assert!(json.starts_with(r#"{"version":1,"pages":["#));
 /// ```
 pub fn pages(loaded: &Loaded, options: &BuildOptions) -> Result<String, String> {
-	let Planned { plan, .. } = plan_pages(loaded, options, None)?;
-	Ok(map_json(&plan))
+	page_list(loaded, options).map(|list| list.json)
 }
 
+/// The text of the whole list: a page at a time, each appended to the one string.
 pub(crate) fn map_json(plan: &Plan) -> String {
-	Value::Object(vec![
-		("version".to_owned(), Value::Number(1.0)),
-		(
-			"pages".to_owned(),
-			Value::Array(plan.pages.iter().map(entry_json).collect()),
-		),
-		(
-			"warnings".to_owned(),
-			Value::Array(
-				plan.warnings
-					.iter()
-					.map(|w| Value::String(w.clone()))
-					.collect(),
-			),
-		),
-	])
-	.to_json()
+	// About what a page of a small site takes; a large `meta` grows it, once.
+	let mut out = String::with_capacity(64 + plan.pages.len() * 320);
+	out.push_str(r#"{"version":1,"pages":["#);
+	for (i, page) in plan.pages.iter().enumerate() {
+		if i > 0 {
+			out.push(',');
+		}
+		write_entry(page, &mut out);
+	}
+	out.push_str(r#"],"warnings":["#);
+	for (i, warning) in plan.warnings.iter().enumerate() {
+		if i > 0 {
+			out.push(',');
+		}
+		kd_jsonc::write_json_string(warning, &mut out);
+	}
+	out.push_str("]}");
+	out
 }
 
 /// One page of the list. A virtual page has no input file, so no input path and no extension:
 /// the plan derives them from the URL, and a path that does not exist must not be taken for
 /// one that does. Its output path stays, the place where the page would be written (and is not).
-pub(crate) fn entry_json(page: &Page) -> Value {
+pub(crate) fn write_entry(page: &Page, out: &mut String) {
+	write_entry_open(page, out);
+	out.push('}');
+}
+
+/// The entry of `write_entry` without its closing `}`, for a caller that goes on with more
+/// members (`kamado ui`'s sync adds the hashes of the files). Outside the tests, this is the
+/// only place the members of an entry and their order are written; a member added here is
+/// added to `oracle_entry` (the reference the tests hold this text against) and said in
+/// `ENTRY_FIELDS` of `packages/kamado/src/sync/diff.ts`, which `sync/coverage.spec.ts` reads
+/// from the literals of this function.
+pub(crate) fn write_entry_open(page: &Page, out: &mut String) {
+	let f = &page.file;
+	let (depth, parent) = kd_site::url_depth_and_parent(&f.url);
+	let string = |key: &str, text: &str, out: &mut String| {
+		out.push_str(key);
+		kd_jsonc::write_json_string(text, out);
+	};
+	// A virtual page has no such file: `null`.
+	let real = |key: &str, text: &str, out: &mut String| {
+		if page.is_virtual {
+			out.push_str(key);
+			out.push_str("null");
+		} else {
+			string(key, text, out);
+		}
+	};
+	string(r#"{"url":"#, &f.url, out);
+	real(r#","inputPath":"#, &f.input_path, out);
+	string(r#","outputPath":"#, &f.output_path, out);
+	string(r#","fileSlug":"#, &f.file_slug, out);
+	string(r#","filePathStem":"#, &f.file_path_stem, out);
+	real(r#","extension":"#, &f.extension, out);
+	out.push_str(r#","depth":"#);
+	out.push_str(&depth.to_string());
+	out.push_str(r#","parent":"#);
+	match &parent {
+		Some(parent) => kd_jsonc::write_json_string(parent, out),
+		None => out.push_str("null"),
+	}
+	out.push_str(r#","virtual":"#);
+	out.push_str(if page.is_virtual { "true" } else { "false" });
+	out.push_str(r#","meta":{"#);
+	for (i, (key, value)) in page.meta.iter().enumerate() {
+		if i > 0 {
+			out.push(',');
+		}
+		kd_jsonc::write_json_string(key, out);
+		out.push(':');
+		value.write_json(out);
+	}
+	out.push('}');
+}
+
+/// A reference writer of an entry of RFC §14.1 for the tests: it builds a `Value` tree and
+/// chooses the members and their order by itself, so the tests hold `write_entry_open` against
+/// it for those. Both write strings and numbers with `kd_jsonc`, so the escapes are held by the
+/// literal texts of the tests.
+#[cfg(test)]
+pub(crate) fn oracle_entry(page: &Page) -> Value {
 	let f = &page.file;
 	let (depth, parent) = kd_site::url_depth_and_parent(&f.url);
 	let real = |text: &str| {
@@ -88,6 +200,28 @@ pub(crate) fn entry_json(page: &Page) -> Value {
 		("virtual".to_owned(), Value::Bool(page.is_virtual)),
 		("meta".to_owned(), Value::Object(page.meta.clone())),
 	])
+}
+
+/// The reference text of the whole list: the entries of `oracle_entry`, then the warnings.
+#[cfg(test)]
+pub(crate) fn oracle_map(plan: &Plan) -> String {
+	Value::Object(vec![
+		("version".to_owned(), Value::Number(1.0)),
+		(
+			"pages".to_owned(),
+			Value::Array(plan.pages.iter().map(oracle_entry).collect()),
+		),
+		(
+			"warnings".to_owned(),
+			Value::Array(
+				plan.warnings
+					.iter()
+					.map(|w| Value::String(w.clone()))
+					.collect(),
+			),
+		),
+	])
+	.to_json()
 }
 
 #[cfg(test)]
@@ -458,6 +592,48 @@ mod tests {
 	}
 
 	#[test]
+	fn incremental_maps_of_one_process_at_once_warn_of_nothing() {
+		let site = Site::new("threads");
+		for i in 0..50 {
+			site.write(&format!("src/p{i}.html"), "---\ntitle: P\n---\n<p>p</p>");
+		}
+		site.config("");
+		let config = format!("{}/kamado.config.jsonc", site.root);
+		let cache = format!("{}/cache", site.root);
+		let options = BuildOptions {
+			incremental: true,
+			cache_dir: Some(cache.clone()),
+			..Default::default()
+		};
+		for _ in 0..10 {
+			// A cold cache: every map learns something and writes it.
+			let _ = fs::remove_dir_all(&cache);
+			let barrier = std::sync::Barrier::new(4);
+			let warnings: Vec<Value> = std::thread::scope(|s| {
+				let handles: Vec<_> = (0..4)
+					.map(|_| {
+						s.spawn(|| {
+							let loaded = crate::load(&config).unwrap();
+							barrier.wait();
+							let json = crate::pages(&loaded, &options).unwrap();
+							kd_jsonc::parse(&json)
+								.unwrap()
+								.get("warnings")
+								.unwrap()
+								.clone()
+						})
+					})
+					.collect();
+				handles.into_iter().map(|h| h.join().unwrap()).collect()
+			});
+			assert!(
+				warnings.iter().all(|w| w.as_array().unwrap().is_empty()),
+				"{warnings:?}"
+			);
+		}
+	}
+
+	#[test]
 	fn a_map_that_is_not_incremental_leaves_no_plan_cache() {
 		let site = Site::new("cold");
 		site.write("src/index.html", "<p>home</p>");
@@ -488,5 +664,157 @@ mod tests {
 		let loaded = site.config(r#", "pages": { "overrides": "missing.json" }"#);
 		let error = pages(&loaded, &BuildOptions::default()).unwrap_err();
 		assert!(error.contains("cannot read pages.overrides"), "{error}");
+	}
+
+	#[test]
+	fn a_list_of_a_plan_that_cannot_be_made_is_an_error() {
+		let site = Site::new("list_error");
+		site.write("src/index.html", "<p>home</p>");
+		let loaded = site.config(r#", "pages": { "overrides": "missing.json" }"#);
+		let error = page_list(&loaded, &BuildOptions::default()).unwrap_err();
+		assert!(error.contains("cannot read pages.overrides"), "{error}");
+	}
+
+	#[test]
+	fn the_text_of_the_list_is_the_text_a_tree_of_values_writes() {
+		// What the writer does by itself: the fields of an entry, the escapes of a string, the
+		// `null` of a virtual page, the depth and the parent; what it leaves to the `meta`: its
+		// nesting, numbers of every kind and empty containers.
+		let site = Site::new("same_text");
+		site.write("src/index.html", "<p>home</p>");
+		site.write(
+			"src/index.json",
+			"{ \"k\\\"e\\\\y\": 1, \"title\": \"q\\\"uote \\\\ back \\u0001 \\n é 日本\", \"nested\": { \"a\": [1, 2.5, 1e20, -0.5, true, null, {}, []], \"b\": {} } }",
+		);
+		site.write("src/日本/ページ.html", "<p>p</p>");
+		site.write(
+			"pages.json",
+			r#"{ "version": 1, "pages": [
+				{ "url": "/virtual/", "virtual": true, "meta": { "title": "V \"quoted\"" } }
+			] }"#,
+		);
+		let loaded = site.config(r#", "pages": { "overrides": "pages.json" }"#);
+		let Planned { plan, .. } = plan_pages(&loaded, &BuildOptions::default(), None).unwrap();
+		assert!(plan.pages.iter().any(|p| p.is_virtual));
+		let json = pages(&loaded, &BuildOptions::default()).unwrap();
+		assert_eq!(json, oracle_map(&plan));
+		// The comparison is not an empty one.
+		assert!(
+			json.contains(r#""title":"q\"uote \\ back \u0001 \n é 日本""#),
+			"{json}"
+		);
+		assert!(json.contains(r#""k\"e\\y":1"#), "{json}");
+		assert!(json.contains(r#""inputPath":null"#), "{json}");
+		assert!(json.contains(r#""parent":null"#), "{json}");
+	}
+
+	#[test]
+	fn the_text_of_the_list_with_warnings_is_the_text_a_tree_of_values_writes() {
+		let site = Site::new("same_text_warnings");
+		site.write(
+			"src/100.html",
+			"---\npath: \"/legacy/a.html\"\n---\n<p>a</p>",
+		);
+		site.write(
+			"src/200.html",
+			"---\npath: \"/legacy/a.html\"\n---\n<p>b</p>",
+		);
+		let loaded = site.config(r#", "pages": { "outputPathField": "path" }"#);
+		let Planned { plan, .. } = plan_pages(&loaded, &BuildOptions::default(), None).unwrap();
+		assert_eq!(plan.warnings.len(), 1);
+		assert_eq!(
+			pages(&loaded, &BuildOptions::default()).unwrap(),
+			oracle_map(&plan)
+		);
+	}
+
+	#[test]
+	fn several_warnings_are_written_apart_by_a_comma_and_escaped() {
+		let site = Site::new("many_warnings");
+		for (file, url) in [
+			("100.html", "/legacy/a\\\"1\\\".html"),
+			("200.html", "/legacy/a\\\"1\\\".html"),
+			("300.html", "/legacy/b.html"),
+			("400.html", "/legacy/b.html"),
+		] {
+			site.write(
+				&format!("src/{file}"),
+				&format!("---\npath: \"{url}\"\n---\n<p>p</p>"),
+			);
+		}
+		let loaded = site.config(r#", "pages": { "outputPathField": "path" }"#);
+		let Planned { plan, .. } = plan_pages(&loaded, &BuildOptions::default(), None).unwrap();
+		assert_eq!(plan.warnings.len(), 2, "{:?}", plan.warnings);
+		let list = page_list(&loaded, &BuildOptions::default()).unwrap();
+		assert_eq!(list.json, oracle_map(&plan));
+		assert_eq!(list.warnings, plan.warnings);
+		assert_eq!(list.count, 2);
+		let map = kd_jsonc::parse(&list.json).unwrap();
+		let written: Vec<&str> = map
+			.get("warnings")
+			.unwrap()
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|w| w.as_str().unwrap())
+			.collect();
+		assert_eq!(written, list.warnings);
+		// A quote in a warning is written as an escaped one.
+		assert!(list.json.contains(r#"\"1\""#), "{}", list.json);
+	}
+
+	#[test]
+	fn the_list_tells_how_many_pages_it_has_and_the_warnings_apart_from_its_text() {
+		let empty = Site::new("list_empty");
+		let list = page_list(&empty.config(""), &BuildOptions::default()).unwrap();
+		assert_eq!(list.count, 0);
+		assert!(list.warnings.is_empty());
+		assert_eq!(list.json, r#"{"version":1,"pages":[],"warnings":[]}"#);
+
+		let one = Site::new("list_one");
+		one.write("src/index.html", "<p>home</p>");
+		let loaded = one.config("");
+		let list = page_list(&loaded, &BuildOptions::default()).unwrap();
+		assert_eq!(list.count, 1);
+		assert!(list.warnings.is_empty());
+		assert_eq!(
+			list.json,
+			format!(
+				concat!(
+					r#"{{"version":1,"pages":[{{"url":"/","inputPath":"{root}/src/index.html","#,
+					r#""outputPath":"{root}/out/index.html","fileSlug":"src","filePathStem":"/index","#,
+					r#""extension":".html","depth":0,"parent":null,"virtual":false,"meta":{{}}}}],"#,
+					r#""warnings":[]}}"#,
+				),
+				root = one.root
+			)
+		);
+
+		let warned = Site::new("list_warnings");
+		warned.write(
+			"src/100.html",
+			"---\npath: \"/legacy/a.html\"\n---\n<p>a</p>",
+		);
+		warned.write(
+			"src/200.html",
+			"---\npath: \"/legacy/a.html\"\n---\n<p>b</p>",
+		);
+		let list = page_list(
+			&warned.config(r#", "pages": { "outputPathField": "path" }"#),
+			&BuildOptions::default(),
+		)
+		.unwrap();
+		assert_eq!(list.count, 1);
+		assert_eq!(list.warnings.len(), 1);
+		assert!(list.warnings[0].contains("/legacy/a.html"));
+		let map = kd_jsonc::parse(&list.json).unwrap();
+		assert_eq!(
+			map.get("pages").unwrap().as_array().unwrap().len(),
+			list.count
+		);
+		assert_eq!(
+			map.get("warnings").unwrap().as_array().unwrap()[0].as_str(),
+			Some(list.warnings[0].as_str())
+		);
 	}
 }

@@ -3,6 +3,33 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [3.0.0-alpha.9](https://github.com/d-zero-dev/kamado/compare/v3.0.0-alpha.8...v3.0.0-alpha.9) (2026-12-25)
+
+### Bug Fixes
+
+* **deps:** update dependency @hono/node-server to v2.1.13 ([02aee56](https://github.com/d-zero-dev/kamado/commit/02aee56254837febd4089738eaa96a89be22848b))
+* **deps:** update dependency hono to v4.13.23 ([e60086f](https://github.com/d-zero-dev/kamado/commit/e60086fa431f8c9d56d7cbcbb2c7158b333301b4))
+* **deps:** update dependency hono to v5 ([fc83ec9](https://github.com/d-zero-dev/kamado/commit/fc83ec97fa55b0329b17bbe68df640d1cae94139))
+* **deps:** update dependency hono to v5.0.1 ([3360840](https://github.com/d-zero-dev/kamado/commit/3360840c2cffbc7afb4238c182f53f7380ba2d24))
+* **deps:** update dependency hono to v5.0.2 ([d72537a](https://github.com/d-zero-dev/kamado/commit/d72537ae59fb55c255dd9815b53cea40d7f4cfd4))
+* **deps:** update dependency hono to v5.0.4 ([1d72077](https://github.com/d-zero-dev/kamado/commit/1d720775ccc33ec70eb5cc7a72eac5dd0b1773a6))
+* **deps:** update dependency hono to v5.0.5 ([dacc696](https://github.com/d-zero-dev/kamado/commit/dacc69694a4649e91ffc43e39090038e1f7c452b))
+* **deps:** update hono ([6c244ec](https://github.com/d-zero-dev/kamado/commit/6c244ece444a433c6ebcef54a58cad5131dc1a2d))
+* **kamado:** do not guess the object format when git does not answer ([810c55e](https://github.com/d-zero-dev/kamado/commit/810c55e4c6531a9001627c9890572170ba03cda6))
+* **kamado:** run a data file again for what was saved while it ran ([09c92f9](https://github.com/d-zero-dev/kamado/commit/09c92f9921efa0934e2c9f94014dc49ea7c89b29))
+* **kamado:** spell out control characters in errors and other terminal output ([be9c062](https://github.com/d-zero-dev/kamado/commit/be9c06233c535b208fd57f0da5e1fc52aa34cad8))
+* **kamado:** spell out control characters in terminal warnings ([b5b1791](https://github.com/d-zero-dev/kamado/commit/b5b1791af146de0708a3946924ab0423b5b07e1b))
+* **kamado:** stop a sync script that closed its channel to kamado ([b54180e](https://github.com/d-zero-dev/kamado/commit/b54180e7d721f9e458f4f933b0a9b7a4f4e5abc5))
+* **kamado:** stop what a sync script started when the sync is stopped ([e596e55](https://github.com/d-zero-dev/kamado/commit/e596e55914e10a22d41d620b6fedfade32eaef37))
+* **kamado:** tell how to undo an import with git restore ([d789bbb](https://github.com/d-zero-dev/kamado/commit/d789bbb1023124bc99a68884a409362ec84bb70d))
+* **kamado:** tell the count and the warnings of kamado pages without reading the list ([252ede6](https://github.com/d-zero-dev/kamado/commit/252ede65b5732af5556cc608c419effbe11a23c4))
+* **kamado:** write the cache of a data file to a temporary file of its own ([d9fe350](https://github.com/d-zero-dev/kamado/commit/d9fe350c1007e66defc3b5a835bdbf8160abe56f))
+
+### Features
+
+* **kamado:** add the signal option to sync() ([64eea60](https://github.com/d-zero-dev/kamado/commit/64eea60c742c4d1b7282876cf4c4bc40b8f06744))
+
+
 # [3.0.0-alpha.8](https://github.com/d-zero-dev/kamado/compare/v3.0.0-alpha.7...v3.0.0-alpha.8) (2026-11-27)
 
 ### Features

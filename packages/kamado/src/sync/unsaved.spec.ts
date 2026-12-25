@@ -167,6 +167,31 @@ describe('findUnsaved', () => {
 		});
 	});
 
+	test.each([
+		['is stopped before it answers whether there is a commit', 'kill -9 $$'],
+		[
+			'refuses the repository',
+			'echo "fatal: detected dubious ownership in repository" >&2; exit 128',
+		],
+		[
+			'finds a commit and then fails to say what changed',
+			'case "$*" in *HEAD*) echo 1234567;; *--show-prefix*) echo;; *) exit 2;; esac',
+		],
+		[
+			'finds a commit and then fails to say where it is',
+			'case "$*" in *HEAD*) echo 1234567;; *) exit 2;; esac',
+		],
+	])('says git did not answer when git %s', async (_, script) => {
+		writeFileSync(path.join(dir, 'git'), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+		vi.stubEnv('PATH', dir);
+		const file = path.join(dir, 'src/a.html');
+		expect(await findUnsaved({ cwd: dir, inputDir: inputDir(), files: [file] })).toEqual({
+			unsaved: [],
+			gitUnavailable: true,
+			gitDidNotAnswer: true,
+		});
+	});
+
 	test('names a file whose change is staged and not committed, and a rename that is staged', async () => {
 		repository();
 		write('src/a.html', 'staged\n');
@@ -214,7 +239,7 @@ describe('findUnsaved', () => {
 		expect(result.unsaved).toHaveLength(2);
 		expect(result.unsaved).toContain(name(count - 1).slice('src/'.length));
 		expect(result.unsaved).toContain(name(0).slice('src/'.length));
-	}, 60_000);
+	});
 
 	test('handles many files, in as many calls as the command line needs', async () => {
 		repository();

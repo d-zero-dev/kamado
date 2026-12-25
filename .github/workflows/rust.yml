@@ -1,6 +1,14 @@
 name: Rust
 
+# Runs on Linux for a pull request or a push that changes Rust, and on macOS as well as
+# the `full` job of the Full CI (full-ci.yml) before a release and every night.
 on:
+  workflow_call:
+    inputs:
+      macos:
+        description: Run on macOS too
+        type: boolean
+        default: false
   push:
     branches:
       # main gets the release commit (`lerna version`), which changes Cargo.lock.
@@ -14,6 +22,7 @@ on:
       - 'packages/kamado/**'
       - 'benchmarks/**'
       - '.github/workflows/rust.yml'
+      - '.github/actions/setup-rust/**'
   pull_request:
     branches:
       - main
@@ -26,16 +35,18 @@ on:
       - 'packages/kamado/**'
       - 'benchmarks/**'
       - '.github/workflows/rust.yml'
+      - '.github/actions/setup-rust/**'
+
+permissions:
+  contents: read
 
 jobs:
   rust:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - macOS-latest
-          - ubuntu-latest
-          - ubuntu-24.04-arm
+        # GitHub often has no macOS runner to give, so only the Full CI asks for one.
+        os: ${{ fromJSON(inputs.macos && '["macOS-latest", "ubuntu-latest", "ubuntu-24.04-arm"]' || '["ubuntu-latest", "ubuntu-24.04-arm"]') }}
         node: [26]
 
     runs-on: ${{ matrix.os }}
@@ -45,7 +56,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
 
@@ -53,26 +64,24 @@ jobs:
       # inline scripts).
       - name: Enable Corepack and setup Yarn v4
         run: |
-          npm install -g corepack
+          npm install --global corepack@0.37.0
           corepack enable
 
       - name: Install dependencies
         run: yarn install --immutable
 
-      # The toolchain version is pinned here, not in rust-toolchain.toml: a
-      # toolchain file makes every local `cargo` call reinstall that version.
       - name: Install Rust toolchain
-        run: |
-          rustup toolchain install 1.98.1 --profile minimal --component rustfmt --component clippy
-          rustup default 1.98.1
-          rustc --version
+        id: rust
+        uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt clippy
 
       # There are no external crates, so only the build output is worth caching.
       - name: Cache Rust build output
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-${{ matrix.os }}-1.98.1-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          key: rust-${{ matrix.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
 
       - name: No external crates
         run: node scripts/check-rust-no-external-crates.mjs
@@ -123,6 +132,11 @@ jobs:
       # meanwhile, and it never changes the files of the site.
       - name: Import with a range and export through the addon
         run: node --test crates/kd_napi/check/sync-select.check.mjs
+
+      # A signal ends the question of `kamado sync` with the exit code of the signal, also when
+      # the terminal, or the program the output was piped to, is gone.
+      - name: Stop a sync and the editor by signals
+        run: node --test crates/kd_napi/check/sync-signals.check.mjs
 
       # A relative cache directory is relative to the config file for the API and to the
       # directory the command was typed in for --cache-dir (RFC §13).

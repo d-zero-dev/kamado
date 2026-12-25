@@ -13,12 +13,12 @@ Kamado is a static site build tool that aims for a simpler design, similar to 11
 
 This is **v3**: the core is written in Rust (standard library only), with a thin Node layer for the CLI, the dev server and JSX rendering. It is under alpha development; the package carries the addon of every supported platform (macOS arm64/x64, Linux x64/arm64 with glibc).
 
-**v2** (the `kamado` and `@kamado-io/*` packages on npm) is maintained on the [`v2` branch](https://github.com/d-zero-dev/kamado/tree/v2). The published v2 releases stay on npm.
+**v2** (the `kamado` and `@kamado-io/*` packages on npm) moved on to v3 without a stable release and is no longer supported. Its code stays on the locked [`v2` branch](https://github.com/d-zero-dev/kamado/tree/v2), and the published prereleases stay on npm.
 
 - 📖 [Kamado Package README (日本語)](./packages/kamado/README.md)
 - 📐 [v3 RFC (仕様)](./docs/v3/RFC.md)
-- 🚚 [v2 → v3 移行手順](./docs/v3/MIGRATION.md)
-- 🛠️ [v3 の開発手順](./docs/v3/development.md)
+- 🚚 [v2からv3への移行手順](./docs/v3/MIGRATION.md)
+- 🛠️ [v3の開発手順](./docs/v3/development.md)
 
 ## Repository Structure
 
@@ -39,7 +39,8 @@ Lerna is kept for versioning and publishing the two workspace packages (`kamado`
 
 - Node.js 24.11 or later (Volta pins 26.x)
 - Yarn 4 (via Corepack)
-- Rust 1.98.1 (the version CI uses)
+- Rust: at least the `rust-version` of [`Cargo.toml`](Cargo.toml); CI uses the version in [`.github/actions/setup-rust/action.yml`](.github/actions/setup-rust/action.yml)
+- `jq` (`yarn test` runs the script of the required check `ci-ok` with it)
 
 ### Commands
 

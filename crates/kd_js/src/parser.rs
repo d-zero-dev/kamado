@@ -495,7 +495,8 @@ impl<'s> Parser<'s> {
 				"return" => {
 					self.advance()?;
 					if !(self.is_p(";")
-						|| self.is_p("}") || self.tok.kind == Kind::Eof
+						|| self.is_p("}")
+						|| self.tok.kind == Kind::Eof
 						|| self.tok.nl_before)
 					{
 						self.expression()?;
@@ -832,12 +833,16 @@ impl<'s> Parser<'s> {
 	/// `(a, b?: T, {c}: D = {}, ...rest)`.
 	pub(crate) fn params(&mut self) -> R<()> {
 		self.expect_p("(")?;
+		// a default value is inside the parentheses: the colon that ends a conditional is not there
+		let outer = self.in_cond_true;
+		self.in_cond_true = false;
 		while !self.is_p(")") {
 			self.param()?;
 			if !self.is_p(")") {
 				self.expect_p(",")?;
 			}
 		}
+		self.in_cond_true = outer;
 		self.advance()
 	}
 
@@ -962,9 +967,12 @@ impl<'s> Parser<'s> {
 					&& matches!(
 						word,
 						"public"
-							| "private" | "protected"
-							| "readonly" | "abstract"
-							| "override" | "declare"
+							| "private"
+							| "protected"
+							| "readonly"
+							| "abstract"
+							| "override"
+							| "declare"
 					));
 			if !is_modifier {
 				break;
@@ -993,9 +1001,12 @@ impl<'s> Parser<'s> {
 				&& matches!(
 					word,
 					"public"
-						| "private" | "protected"
-						| "readonly" | "abstract"
-						| "override" | "declare"
+						| "private"
+						| "protected"
+						| "readonly"
+						| "abstract"
+						| "override"
+						| "declare"
 				) {
 				let (s, e) = (self.tok.start, self.tok.end);
 				self.erase(s, e);
@@ -1142,7 +1153,7 @@ impl<'s> Parser<'s> {
 			bindings.push(ImportBinding {
 				kind: BindingKind::Default,
 				imported: Some("default".to_owned()),
-				local: self.text(t).to_owned(),
+				local: crate::lexer::ident_name(self.text(t)).into_owned(),
 				start: t.start,
 				end: t.end,
 				comma_end: None,
@@ -1159,7 +1170,7 @@ impl<'s> Parser<'s> {
 			bindings.push(ImportBinding {
 				kind: BindingKind::Namespace,
 				imported: None,
-				local: self.text(t).to_owned(),
+				local: crate::lexer::ident_name(self.text(t)).into_owned(),
 				start: t.start,
 				end: t.end,
 				comma_end: None,
@@ -1211,9 +1222,9 @@ impl<'s> Parser<'s> {
 						imported: Some(if imported.kind == Kind::Str {
 							self.string_value(imported)
 						} else {
-							self.text(imported).to_owned()
+							crate::lexer::ident_name(self.text(imported)).into_owned()
 						}),
-						local: self.text(local).to_owned(),
+						local: crate::lexer::ident_name(self.text(local)).into_owned(),
 						start: spec_start,
 						end: spec_end,
 						comma_end,
@@ -1422,7 +1433,7 @@ impl<'s> Parser<'s> {
 		// `export const meta = { ... }` is remembered for the host.
 		let is_meta = self.is_kw("const") && {
 			let next = self.peek()?;
-			next.kind == Kind::Ident && self.text(next) == "meta"
+			next.kind == Kind::Ident && crate::lexer::ident_name(self.text(next)) == "meta"
 		};
 		if is_meta {
 			self.info.export_keywords.push((start, keyword_end));
@@ -1588,11 +1599,26 @@ impl<'s> Parser<'s> {
 		let start = self.tok.start;
 		self.advance()?;
 		if self.is_kw("module") || self.is_kw("namespace") || self.is_kw("global") {
+			// `declare module 'x';` has no body: the shorthand of an ambient module, which only
+			// `module` with a name in quotes can be (`namespace` and `global` always have one)
+			let is_module = self.is_kw("module");
 			self.advance()?;
+			let shorthand = is_module && self.tok.kind == Kind::Str;
 			if self.tok.kind == Kind::Str || self.tok.kind == Kind::Ident {
 				self.advance()?;
+				// the name of a namespace may have dots: `declare namespace A.B { }`
+				while self.eat_p(".")? {
+					if self.tok.kind != Kind::Ident {
+						return self.unexpected("a name");
+					}
+					self.advance()?;
+				}
 			}
-			self.skip_braces()?;
+			if shorthand && !self.is_p("{") {
+				self.semicolon()?;
+			} else {
+				self.skip_braces()?;
+			}
 		} else if self.is_kw("enum")
 			|| (self.is_kw("const") && {
 				let next = self.peek()?;

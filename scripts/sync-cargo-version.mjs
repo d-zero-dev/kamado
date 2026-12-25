@@ -3,9 +3,10 @@
  * version in `lerna.json`, which is the version of the published `kamado` package.
  *
  * Why: the addon reports `kd_napi <version>` and the package carries it, so the two
- * must not drift. `scripts/release.mjs` (`yarn release*`) runs this after `lerna version`
- * and puts the changed files into the release commit. The publish workflow runs it with
- * `--check` and stops on a mismatch.
+ * must not drift. A Release PR changes the versions of the packages and not these files,
+ * so the publish workflow runs this before it builds the addon of each platform (and does
+ * not commit the result): what is published carries the release version. `--check` only
+ * reports, and exits with 1 when the files differ.
  *
  * Usage: node scripts/sync-cargo-version.mjs [--check]
  */

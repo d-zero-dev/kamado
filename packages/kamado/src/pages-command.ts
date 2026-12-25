@@ -3,10 +3,11 @@
  * clock: the plan is one synchronous call of the core, with no spinner to show, so the command
  * says on the standard error that it is reading before the call, and what it wrote after it.
  */
-import type { PageMap, PagesOptions } from './pages.js';
+import type { PagesOptions } from './pages.js';
 
 import { checkOutName, writeOutFile } from './out-file.js';
 import { pagesJson } from './pages.js';
+import { showControls } from './sync/terminal.js';
 
 /** What the command needs from the process. */
 export interface PagesCommandIO {
@@ -62,12 +63,12 @@ export function pagesCommand(
 	checkOutName(options.out);
 	io.stderr('Reading pages...\n');
 	const started = io.now();
-	const text = pagesJson(configPath, {
+	// The count and the warnings come from the core apart from the text: the list of a hundred
+	// thousand pages is tens of megabytes, and the command never parses it.
+	const { text, count, warnings } = pagesJson(configPath, {
 		incremental: options.incremental,
 		cacheDir: options.cacheDir,
 	});
-	const map = JSON.parse(text) as Pick<PageMap, 'pages' | 'warnings'>;
-	const count = map.pages.length;
 	if (options.out === undefined) {
 		io.stdout(`${text}\n`);
 	} else {
@@ -75,8 +76,8 @@ export function pagesCommand(
 	}
 	// The warnings are in the map for the program that reads it; on the terminal they are
 	// what `build` shows them as, so that a conflict is not missed when the map goes to a file.
-	for (const warning of map.warnings) {
-		io.stderr(`warning: ${warning}\n`);
+	for (const warning of warnings) {
+		io.stderr(`warning: ${showControls(warning)}\n`);
 	}
 	const seconds = ((io.now() - started) / 1000).toFixed(1);
 	const pages = `${count.toLocaleString('en-US')} ${count === 1 ? 'page' : 'pages'}`;

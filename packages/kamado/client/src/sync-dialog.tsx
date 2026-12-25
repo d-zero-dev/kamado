@@ -14,19 +14,22 @@ import {
 import { focusOnMount } from './focus-on-mount.js';
 import { useI18n } from './i18n/context.js';
 import { followSync } from './logic/sync-run.js';
-import { firstTab, NO_LOG, operationLabel, tabsOf, type HeldLog } from './logic/sync.js';
+import {
+	appliedEnd,
+	firstTab,
+	NO_LOG,
+	operationLabel,
+	tabsOf,
+	type AppliedSync,
+	type HeldLog,
+} from './logic/sync.js';
 import { SYNC_TITLE_ID, SyncView } from './sync-view.js';
 import { useCommands } from './use-commands.js';
 
 /** How a sync ended when its dialog was closed. */
 export type SyncEnd =
 	/** The changes were applied (an import), or written out (an export). */
-	| {
-			readonly kind: 'applied';
-			readonly name: string;
-			readonly count: number;
-			readonly direction?: 'import' | 'export';
-	  }
+	| AppliedSync
 	/** The script failed. */
 	| { readonly kind: 'failed'; readonly name: string; readonly message: string }
 	/** Cancelled; `phase: 'write'` when an export was writing, so that what is outside may be half written. */
@@ -178,12 +181,7 @@ export function SyncDialog({ request, onEnd }: SyncDialogProps) {
 						...(last.phase === 'write' ? { phase: 'write' as const } : {}),
 					});
 				} else if (last.status === 'applied') {
-					finish({
-						kind: 'applied',
-						name: mine.name,
-						count: last.applied?.count ?? 0,
-						direction: last.direction,
-					});
+					finish(appliedEnd(mine.name, last));
 				}
 			}
 		},
@@ -366,12 +364,7 @@ export function SyncDialog({ request, onEnd }: SyncDialogProps) {
 			setState(after);
 			mine.status = after.status;
 			if (after.status === 'applied') {
-				finish({
-					kind: 'applied',
-					name: mine.name,
-					count: after.applied?.count ?? 0,
-					direction: after.direction,
-				});
+				finish(appliedEnd(mine.name, after));
 			} else if (after.status === 'writing') {
 				// An export writes in the process of the script: the end is asked for, as the run was.
 				await follow(mine, mine.id);

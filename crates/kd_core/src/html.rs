@@ -105,6 +105,13 @@ pub(crate) struct PageOutput {
 	/// server answers in UTF-8).
 	pub encoding: kd_html::encode::Encoding,
 	pub warnings: Vec<String>,
+	/// The includes that could not be read and were skipped under `html.onError:
+	/// warning`. Apart from `warnings` because the report names the pages of each
+	/// message once, not one line for each page.
+	pub include_failures: Vec<String>,
+	/// The paths of the `@include` comments left in a page that no `includeComment`
+	/// expands. Whatever `html.onError` says: the page looks right and has lost a part.
+	pub unexpanded_includes: Vec<String>,
 	/// Files the page read besides its own source (includes, images), with
 	/// their fingerprints, missing ones included.
 	pub deps: BTreeMap<String, kd_build::Dep>,
@@ -407,6 +414,66 @@ fn compile_entities(
 	})
 }
 
+fn include_root_of(include: &Include) -> Option<&str> {
+	match include {
+		Include::Ssi { .. } => None,
+		Include::IncludeComment { root }
+		| Include::BurgerEditorImport { root }
+		| Include::Selector { root, .. } => Some(root),
+	}
+}
+
+/// Whether the two entries find the same places: any two of one preset, or two
+/// selector entries that are written for the same elements and attribute.
+fn find_the_same_places(a: &Include, b: &Include) -> bool {
+	match (a, b) {
+		(
+			Include::Selector {
+				selector, attr: x, ..
+			},
+			Include::Selector {
+				selector: other,
+				attr: y,
+				..
+			},
+		) => selector == other && x.eq_ignore_ascii_case(y),
+		_ => std::mem::discriminant(a) == std::mem::discriminant(b),
+	}
+}
+
+/// Refuses an entry of one `includes` list that repeats an earlier one: the
+/// earlier one takes every place the two would find, so the later one would be
+/// ignored without a word and the page would lose what it was to include.
+fn deny_repeated_includes(includes: &[Include], path: &str) -> Result<(), String> {
+	for (i, later) in includes.iter().enumerate() {
+		let Some((j, earlier)) = includes[..i]
+			.iter()
+			.enumerate()
+			.find(|(_, earlier)| find_the_same_places(earlier, later))
+		else {
+			continue;
+		};
+		// Exhaustive, so that a new kind of entry has to be looked at here.
+		let what = match later {
+			Include::Ssi { .. } => r#"the preset "ssi""#,
+			Include::IncludeComment { .. } => r#"the preset "includeComment""#,
+			Include::BurgerEditorImport { .. } => r#"the preset "burgerEditorImport""#,
+			Include::Selector { .. } => "the same selector and attr",
+		};
+		// Paths that start with "/" are read from the root, so a root that
+		// changes changes what they name, and a file not found is left out.
+		let advice = if include_root_of(earlier) == include_root_of(later) {
+			""
+		} else {
+			r#", with the lowest common parent directory as its root (or move the files into one directory), and write the paths that start with "/" from that root"#
+		};
+		return Err(format!(
+			"{path}includes[{i}]: {path}includes[{j}] already has {what}, and only the first one is used: keep one{advice}"
+		));
+	}
+	Ok(())
+}
+
 fn compile_layer(html: &Html, host: &str, root_dir: &str, path: &str) -> Result<Layer, String> {
 	let rules = html
 		.rules
@@ -420,6 +487,7 @@ fn compile_layer(html: &Html, host: &str, root_dir: &str, path: &str) -> Result<
 		.enumerate()
 		.map(|(i, v)| compile_include(v, host, root_dir, format!("{path}includes[{i}]")))
 		.collect::<Result<Vec<_>, _>>()?;
+	deny_repeated_includes(&includes, path)?;
 	let inject = html
 		.inject
 		.iter()
@@ -700,6 +768,12 @@ impl ImageSource for Recorder<'_> {
 
 // ----- the stages -----
 
+fn expands_include_comments(includes: &[Include]) -> bool {
+	includes
+		.iter()
+		.any(|i| matches!(i, Include::IncludeComment { .. }))
+}
+
 fn line_breaks(text: &str, line_break: &str) -> String {
 	if !text.contains('\n') {
 		return text.to_owned();
@@ -717,6 +791,7 @@ struct DomOutput {
 	html: String,
 	/// What the code minifiers could not minify, and why.
 	minify_failures: Vec<String>,
+	unexpanded_includes: Vec<String>,
 }
 
 impl Pipeline {
@@ -727,10 +802,11 @@ impl Pipeline {
 		e: &Effective<'_>,
 		input: &PageInput<'_>,
 		recorder: &Recorder<'_>,
-		warnings: &mut Vec<String>,
+		include_failures: &mut Vec<String>,
 		hooks: &dyn minify::Hooks,
 	) -> Result<DomOutput, String> {
 		let mut page = Page::parse(input.source);
+		let mut brought_comment = false;
 		if !e.includes.is_empty() {
 			let env = includes::Env {
 				input_dir: &self.input_dir,
@@ -745,8 +821,24 @@ impl Pipeline {
 			};
 			let report =
 				includes::apply(&mut page.doc, e.includes, &env).map_err(|x| x.to_string())?;
-			warnings.extend(report.warnings);
+			// Once for the page: the report counts the pages that have a message.
+			for message in report.warnings {
+				if !include_failures.contains(&message) {
+					include_failures.push(message);
+				}
+			}
+			brought_comment = report.read_include_comment;
 		}
+		// The comments of the page and of the files it included, taken before the rules and
+		// the injections: the HTML those write is not read by the includes. The tree is
+		// walked only when a comment can be in it.
+		let left = if expands_include_comments(e.includes)
+			|| !(brought_comment || includes::may_have_include_comment(input.source))
+		{
+			Vec::new()
+		} else {
+			includes::include_comments(&page.doc)
+		};
 		let ctx = rules::Context {
 			url: input.url,
 			base_url: &self.base_url,
@@ -761,6 +853,7 @@ impl Pipeline {
 			&ctx,
 		)
 		.map_err(|x| x.to_string())?;
+		let unexpanded_includes = includes::paths_still_in(&page.doc, &left);
 		inject::apply(
 			&mut page,
 			e.inject
@@ -796,6 +889,7 @@ impl Pipeline {
 				for_formatter: e.format.is_some(),
 			}),
 			minify_failures,
+			unexpanded_includes,
 		})
 	}
 
@@ -840,14 +934,27 @@ impl Pipeline {
 		// page whose DOM stage failed and was skipped).
 		let mut serialized = false;
 		let mut minify_failures = Vec::new();
-		match self.dom_stage(&e, input, &recorder, &mut warnings, hooks) {
+		let mut include_failures = Vec::new();
+		let mut unexpanded_includes = Vec::new();
+		match self.dom_stage(&e, input, &recorder, &mut include_failures, hooks) {
 			Ok(out) => {
 				result = out.html;
 				serialized = true;
 				minified = e.minify.is_some();
 				minify_failures = out.minify_failures;
+				unexpanded_includes = out.unexpanded_includes;
 			}
-			Err(message) => failed("dom", message, &mut warnings)?,
+			Err(message) => {
+				failed("dom", message, &mut warnings)?;
+				// The page is written as it was, comments and all.
+				if !expands_include_comments(e.includes)
+					&& includes::may_have_include_comment(input.source)
+				{
+					let doc = Page::parse(input.source).doc;
+					unexpanded_includes =
+						includes::paths_still_in(&doc, &includes::include_comments(&doc));
+				}
+			}
 		}
 		if *e.doctype {
 			result = print::add_doctype(&result);
@@ -899,6 +1006,8 @@ impl Pipeline {
 			html,
 			encoding: *e.encoding,
 			warnings,
+			include_failures,
+			unexpanded_includes,
 			deps: recorder.deps.into_inner(),
 		})
 	}

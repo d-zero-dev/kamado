@@ -169,7 +169,8 @@ fn is_safe_complex(s: &str) -> bool {
 								&& arg
 									.bytes()
 									.all(|c| c.is_ascii_digit() || matches!(c, b'n' | b'+' | b'-'))
-								|| arg == "odd" || arg == "even"
+								|| arg == "odd"
+								|| arg == "even"
 						}
 						// `:not()` with one simple selector inside.
 						"not" => !arg.contains([',', ' ', '>', '+', '~']) && is_safe_complex(arg),
@@ -382,4 +383,22 @@ pub fn merge_rules(nodes: &mut Vec<Node>) {
 	}
 	finish(&mut merged, &mut joined);
 	*nodes = merged;
+}
+
+#[cfg(test)]
+mod tests {
+	use crate::counters;
+
+	/// What comes out is held by `tests/units.rs`, which cannot see the counts.
+	#[test]
+	fn each_selector_of_a_run_of_rules_with_the_same_declarations_is_minified_twice() {
+		let count = 2_000;
+		let source: String = (0..count).map(|i| format!(".c{i}{{color:red}}")).collect();
+		counters::reset();
+		let out = crate::minify(&source).unwrap();
+		assert_eq!(out.matches("color:red").count(), 1);
+		// Once in its own rule, and once in the list of the run: that is minified when the run
+		// ends, and not each time a rule joins it.
+		assert_eq!(counters::get("selector"), 2 * count);
+	}
 }

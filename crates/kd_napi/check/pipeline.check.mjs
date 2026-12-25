@@ -40,6 +40,7 @@ const dist = path.resolve(
 );
 const { build } = await import(pathToFileURL(path.join(dist, 'build.js')).href);
 const { pages } = await import(pathToFileURL(path.join(dist, 'pages.js')).href);
+const { native } = await import(pathToFileURL(path.join(dist, 'native.js')).href);
 
 /**
  * A small site: a TSX page that uses a layout, a TSX page without one, an HTML page, and a
@@ -149,6 +150,63 @@ test('an @include that a TSX page writes with html() is read from its file at ea
 	writeFileSync(path.join(site, 'src', '_parts', 'head.html'), '<p>second</p>');
 	await build(config, {});
 	assert.equal(read(config, 'index.html'), '<div><p>second</p></div>');
+});
+
+test('html.overrides can expand the @include of a TSX page from another root, or leave it with a warning', async () => {
+	const site = mkdtempSync(path.join(tmpdir(), 'kd-pipeline-override-include-'));
+	for (const dir of ['src/sub', 'src/none', 'inc', 'sub-inc', 'node_modules']) {
+		mkdirSync(path.join(site, dir), { recursive: true });
+	}
+	symlinkSync(path.dirname(dist), path.join(site, 'node_modules', 'kamado'));
+	const config = path.join(site, 'kamado.config.jsonc');
+	writeFileSync(
+		config,
+		JSON.stringify({
+			dir: { input: 'src', output: 'out' },
+			build: { cacheDir: '.cache' },
+			html: {
+				doctype: false,
+				format: false,
+				minify: false,
+				includes: [{ preset: 'includeComment', root: 'inc' }],
+				overrides: [
+					{
+						pages: ['/sub/**'],
+						includes: [{ preset: 'includeComment', root: 'sub-inc' }],
+					},
+					{ pages: ['/none/**'], includes: [] },
+				],
+			},
+		}),
+	);
+	writeFileSync(path.join(site, 'inc', 'a.html'), '<p>main</p>');
+	writeFileSync(path.join(site, 'sub-inc', 'a.html'), '<p>sub</p>');
+	for (const page of ['index', 'sub/index', 'none/index']) {
+		writeFileSync(
+			path.join(site, 'src', `${page}.tsx`),
+			"import { html } from 'kamado/jsx';\n" +
+				"export default () => <div>{html('<!-- @include(/a.html) -->')}</div>;\n",
+		);
+	}
+	const warned = (report) => report.warnings.filter((w) => w.includes('@include'));
+	const expected = [
+		`${path.join(site, 'src', 'none', 'index.tsx')}: <!-- @include(/a.html) --> was not expanded: html.includes has no includeComment for this page`,
+	];
+
+	const first = await build(config, { incremental: true });
+	assert.equal(read(config, 'index.html'), '<div><p>main</p></div>');
+	assert.equal(read(config, 'sub/index.html'), '<div><p>sub</p></div>');
+	assert.equal(read(config, 'none/index.html'), '<div><!-- @include(/a.html) --></div>');
+	assert.deepEqual(warned(first), expected);
+
+	writeFileSync(path.join(site, 'sub-inc', 'a.html'), '<p>sub two</p>');
+	const second = await build(config, { incremental: true });
+	assert.deepEqual(
+		second.pages.filter((p) => p.status === 'built').map((p) => p.url),
+		['/sub/'],
+	);
+	assert.equal(read(config, 'sub/index.html'), '<div><p>sub two</p></div>');
+	assert.deepEqual(warned(second), expected);
 });
 
 test('a second incremental build finds everything unchanged and a changed page alone is built', async () => {
@@ -453,6 +511,42 @@ test('kamado build takes its globs from the cwd, also with the config file named
 	);
 });
 
+test('kamado build refuses an html.includes entry that repeats an earlier one', () => {
+	const config = makeSite(0);
+	const site = path.dirname(config);
+	writeFileSync(
+		config,
+		JSON.stringify({
+			dir: { input: 'src', output: 'out' },
+			build: { cacheDir: '.cache' },
+			pages: { layouts: { dir: 'src/_layouts' }, ignore: ['_layouts/**', '_parts/**'] },
+			html: {
+				format: false,
+				includes: [
+					{ preset: 'includeComment', root: 'libs' },
+					{ preset: 'includeComment', root: 'htdocs' },
+				],
+			},
+		}),
+	);
+
+	try {
+		const refused = spawnSync(process.execPath, [path.join(dist, 'cli.js'), 'build'], {
+			cwd: site,
+			encoding: 'utf8',
+		});
+
+		assert.equal(refused.status, 1, refused.stderr);
+		assert.match(
+			refused.stderr,
+			/html\.includes\[1\]: html\.includes\[0\] already has the preset "includeComment", and only the first one is used: keep one, with the lowest common parent directory as its root \(or move the files into one directory\), and write the paths that start with "\/" from that root/,
+		);
+		assert.equal(existsSync(path.join(site, 'out', 'index.html')), false);
+	} finally {
+		rmSync(site, { recursive: true, force: true });
+	}
+});
+
 test('pages lists the pages of the plan with their place in the tree, and renders and writes nothing', async () => {
 	// `many` pages, and the three of the site itself (index, plain and static).
 	const many = 30;
@@ -582,6 +676,73 @@ test('kamado pages writes the map to the standard output or to --out and tells t
 	const help = run('--help');
 	assert.equal(help.status, 0);
 	assert.match(help.stdout, /kamado pages {12}\[--out <file>\]/);
+});
+
+test('the addon answers pages with a list and, apart from it, its count and its warnings', () => {
+	// Two pairs of pages that go to one URL: two warnings, with a quote in one of them.
+	const site = mkdtempSync(path.join(tmpdir(), 'kd-pages-shape-'));
+	mkdirSync(path.join(site, 'src'), { recursive: true });
+	const config = path.join(site, 'kamado.config.jsonc');
+	writeFileSync(
+		config,
+		JSON.stringify({
+			dir: { input: 'src', output: 'out' },
+			build: { cacheDir: '.cache' },
+			pages: { outputPathField: 'path' },
+		}),
+	);
+	for (const [file, url] of [
+		['a1', '/x/a"1".html'],
+		['a2', '/x/a"1".html'],
+		['b1', '/x/b.html'],
+		['b2', '/x/b.html'],
+		['c', '/x/c.html'],
+	]) {
+		writeFileSync(
+			path.join(site, 'src', `${file}.html`),
+			`---\npath: ${JSON.stringify(url)}\n---\n<p>${file}</p>\n`,
+		);
+	}
+	try {
+		const answer = native().pages(config, '{}');
+		assert.deepEqual(Object.keys(answer).toSorted(), ['map', 'summary']);
+		assert.equal(typeof answer.map, 'string');
+		assert.equal(typeof answer.summary, 'string');
+		const map = JSON.parse(answer.map);
+		const summary = JSON.parse(answer.summary);
+		assert.deepEqual(Object.keys(summary).toSorted(), ['count', 'warnings']);
+		assert.equal(summary.count, map.pages.length);
+		assert.equal(summary.count, 3);
+		assert.equal(summary.warnings.length, 2);
+		assert.deepEqual(summary.warnings, map.warnings);
+		assert.ok(summary.warnings.some((w) => w.includes('a"1".html')));
+		// The same list is what `pages()` reads from the text.
+		assert.equal(answer.map.includes('\n'), false);
+	} finally {
+		rmSync(site, { recursive: true, force: true });
+	}
+});
+
+test('the addon throws for a plan that cannot be made, and for arguments that are not strings', () => {
+	const site = mkdtempSync(path.join(tmpdir(), 'kd-pages-error-'));
+	mkdirSync(path.join(site, 'src'), { recursive: true });
+	const config = path.join(site, 'kamado.config.jsonc');
+	writeFileSync(
+		config,
+		JSON.stringify({
+			dir: { input: 'src', output: 'out' },
+			pages: { overrides: 'missing.json' },
+		}),
+	);
+	try {
+		assert.throws(() => native().pages(config, '{}'), /cannot read pages\.overrides/);
+		assert.throws(
+			() => native().pages(config),
+			/pages: expected \(configPath, optionsJson\) strings/,
+		);
+	} finally {
+		rmSync(site, { recursive: true, force: true });
+	}
 });
 
 test('pages.files: [] builds the styles and scripts and no page (MIGRATION §2)', async () => {

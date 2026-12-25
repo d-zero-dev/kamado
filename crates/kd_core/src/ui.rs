@@ -514,38 +514,18 @@ fn in_the_way(path: &str) -> bool {
 
 /// Whether a person may not write `c` in the name of a page file or in the URL of a page
 /// (RFC §14.2, "名前の文字"): a control character (C0, DEL, C1: a NUL, a line break and a tab
-/// too), a separator of lines and paragraphs, a backslash, and a character that is not seen. The
-/// last are the Unicode Default_Ignorable_Code_Point characters (the soft hyphen, the zero width
-/// and joining marks that are no letters' business, the bidirectional controls, the deprecated
-/// format controls U+206A to U+206F, the Hangul and Khmer fillers, the interlinear annotation
-/// marks, the musical formatting ones), less the ones that letters, combining marks and emoji
-/// need: U+200C, U+200D, U+034F, the variation selectors and the tag characters. They would make
-/// a name that looks like another, or one that is shown as another.
+/// too), a separator of lines and paragraphs, a backslash, and a character that is not seen. All
+/// but the backslash are the characters `kd_jsonc::is_unseen` lists, the one list that the writers
+/// of values use as well, to write such a character as an escape (see there for what is in it,
+/// and for what is not: the joiners that letters and emoji need). They would make a name that
+/// looks like another, or one that is shown as another.
 ///
 /// What looks like a space and is shown (the no-break space, the spaces of U+2000 to U+200A,
 /// U+202F, U+205F, the ideographic space U+3000, the braille blank U+2800) is a name like any
 /// other: Japanese names use U+3000, and refusing the others would not make a name safer.
-/// The list is of what Unicode 16 gives; a character that a later version adds is a name until it
-/// is added here.
+/// A character that a later version of Unicode adds is a name until it is added to `is_unseen`.
 fn unfit_char(c: char) -> bool {
-	c.is_control()
-		|| c == '\\'
-		|| matches!(
-			c,
-			'\u{ad}'
-				| '\u{61c}'
-				| '\u{115f}' | '\u{1160}'
-				| '\u{17b4}' | '\u{17b5}'
-				| '\u{180e}' | '\u{200b}'
-				| '\u{200e}' | '\u{200f}'
-				| '\u{2028}' | '\u{2029}'
-				| '\u{202a}'..='\u{202e}'
-				| '\u{2060}'..='\u{206f}'
-				| '\u{3164}' | '\u{feff}'
-				| '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
-				| '\u{1bca0}'..='\u{1bca3}'
-				| '\u{1d173}'..='\u{1d17a}'
-		)
+	c == '\\' || kd_jsonc::is_unseen(c)
 }
 
 /// Refuses a name (`what` says what it is: "the URL", "the path") that has a character a person
@@ -1483,6 +1463,11 @@ fn rewrite_relative_imports(from_path: &str, to_path: &str, text: &str) -> F<Opt
 		if !relative {
 			continue;
 		}
+		// An escape that has no value a path can have (a surrogate with no partner): what is read
+		// is not the path that a JavaScript engine reads, so the import is not rewritten from it.
+		if kd_js::strings::decode_checked(&text[start..end]).is_none() {
+			continue;
+		}
 		// A query or a fragment is not part of the path.
 		let (path_part, suffix) =
 			specifier.split_at(specifier.find(['?', '#']).unwrap_or(specifier.len()));
@@ -1508,7 +1493,7 @@ fn rewrite_relative_imports(from_path: &str, to_path: &str, text: &str) -> F<Opt
 			// not a string literal (a template literal): nothing to be sure of, nothing changed
 			continue;
 		};
-		edits.push((start, end, kd_js::strings::quote_with(&moved, quote)));
+		edits.push((start, end, kd_js::strings::quote_visible(&moved, quote)));
 	}
 	if edits.is_empty() {
 		return Ok(None);
@@ -2622,34 +2607,59 @@ impl Ui {
 	/// most 5,000) do not carry. The hashes are those the rows carry, so that a page edit asked
 	/// after this is told the same thing as one asked after `pages`.
 	pub fn sync_pages(&mut self) -> String {
-		let n = self.plan.pages.len();
-		let mut pages = Vec::with_capacity(n);
-		for page in &self.plan.pages {
-			let Value::Object(mut fields) = crate::page_map::entry_json(page) else {
-				continue;
-			};
+		// The text is written into one string, page by page: a sync needs every page of a site
+		// of a hundred thousand, and a tree of values would copy every `meta` and hold the pages
+		// twice. The members of an entry are written by `page_map::write_entry_open`, which
+		// knows them; the hashes and the keys of the entry follow it here.
+		//
+		// The size is what an entry of a small site takes with its two hashes (about 480 bytes),
+		// and a head of a few hundred; a larger `meta` grows the string once more, not for each page.
+		let mut out = String::with_capacity(512 + self.plan.pages.len() * 480);
+		out.push_str(r#"{"version":"#);
+		Value::Number(self.version as f64).write_json(&mut out);
+		out.push_str(r#","overridesHash":"#);
+		self.overrides_hash_json().write_json(&mut out);
+		out.push_str(r#","inputDir":"#);
+		kd_jsonc::write_json_string(&self.loaded.config.dir.input, &mut out);
+		out.push_str(r#","overridesFile":"#);
+		match &self.loaded.config.pages.overrides {
+			Some(file) => kd_jsonc::write_json_string(file, &mut out),
+			None => out.push_str("null"),
+		}
+		out.push_str(r#","outputPathField":"#);
+		match self.output_path_field() {
+			Some(field) => kd_jsonc::write_json_string(field, &mut out),
+			None => out.push_str("null"),
+		}
+		out.push_str(r#","pages":["#);
+		let write_hash = |hash: Option<&str>, out: &mut String| match hash {
+			Some(hash) => kd_jsonc::write_json_string(hash, out),
+			None => out.push_str("null"),
+		};
+		for (i, page) in self.plan.pages.iter().enumerate() {
+			if i > 0 {
+				out.push(',');
+			}
+			crate::page_map::write_entry_open(page, &mut out);
 			let hash_of = |path: &str| {
 				page.deps
 					.get(path)
 					.map(|d| d.hash.as_str())
 					.filter(|h| *h != kd_build::MISSING_FILE_HASH)
-					.map_or(Value::Null, |h| Value::String(h.to_owned()))
 			};
 			let (input, sidecar) = if page.is_virtual {
-				(Value::Null, Value::Null)
+				(None, None)
 			} else {
 				(
 					hash_of(&page.file.input_path),
 					hash_of(&crate::sidecar_path(&page.file.input_path)),
 				)
 			};
-			fields.push((
-				"hashes".to_owned(),
-				Value::Object(vec![
-					("input".to_owned(), input),
-					("sidecar".to_owned(), sidecar),
-				]),
-			));
+			out.push_str(r#","hashes":{"input":"#);
+			write_hash(input, &mut out);
+			out.push_str(r#","sidecar":"#);
+			write_hash(sidecar, &mut out);
+			out.push('}');
 			// A page with a file that has an entry in `pages.overrides`: the keys of the entry,
 			// for the warning about the files a sync writes (a page with none has no member,
 			// so a site with a hundred thousand pages does not carry one for each).
@@ -2659,70 +2669,48 @@ impl Ui {
 					.as_ref()
 					.and_then(|o| o.parsed.by_url.get(&page.file.url))
 			{
-				fields.push((
-					"overridesKeys".to_owned(),
-					Value::Array(
-						entry
-							.meta
-							.iter()
-							.map(|(k, _)| Value::String(k.clone()))
-							.collect(),
-					),
-				));
+				out.push_str(r#","overridesKeys":["#);
+				for (j, (key, _)) in entry.meta.iter().enumerate() {
+					if j > 0 {
+						out.push(',');
+					}
+					kd_jsonc::write_json_string(key, &mut out);
+				}
+				out.push(']');
 			}
-			pages.push(Value::Object(fields));
+			out.push('}');
 		}
+		out.push_str(r#"],"warnings":["#);
+		for (i, warning) in self.plan.warnings.iter().enumerate() {
+			if i > 0 {
+				out.push(',');
+			}
+			kd_jsonc::write_json_string(warning, &mut out);
+		}
+		out.push(']');
 		// The keys that `ui.keys.<key>.newKeyOrigin` sends to `pages.overrides`: where a sync
 		// tells which files it writes (the member is left out when there are none).
-		let new_in_overrides: Vec<Value> = self
+		let new_in_overrides: Vec<&String> = self
 			.loaded
 			.config
 			.ui
 			.new_key_origins
 			.iter()
 			.filter(|(_, origin)| *origin == kd_config::NewKeyOrigin::Overrides)
-			.map(|(key, _)| Value::String(key.clone()))
+			.map(|(key, _)| key)
 			.collect();
-		let mut snapshot = vec![
-			("version".to_owned(), Value::Number(self.version as f64)),
-			("overridesHash".to_owned(), self.overrides_hash_json()),
-			(
-				"inputDir".to_owned(),
-				Value::String(self.loaded.config.dir.input.clone()),
-			),
-			(
-				"overridesFile".to_owned(),
-				self.loaded
-					.config
-					.pages
-					.overrides
-					.clone()
-					.map_or(Value::Null, Value::String),
-			),
-			(
-				"outputPathField".to_owned(),
-				self.output_path_field()
-					.map_or(Value::Null, |f| Value::String(f.to_owned())),
-			),
-			("pages".to_owned(), Value::Array(pages)),
-			(
-				"warnings".to_owned(),
-				Value::Array(
-					self.plan
-						.warnings
-						.iter()
-						.map(|w| Value::String(w.clone()))
-						.collect(),
-				),
-			),
-		];
 		if !new_in_overrides.is_empty() {
-			snapshot.push((
-				"newKeysInOverrides".to_owned(),
-				Value::Array(new_in_overrides),
-			));
+			out.push_str(r#","newKeysInOverrides":["#);
+			for (i, key) in new_in_overrides.iter().enumerate() {
+				if i > 0 {
+					out.push(',');
+				}
+				kd_jsonc::write_json_string(key, &mut out);
+			}
+			out.push(']');
 		}
-		Value::Object(snapshot).to_json()
+		out.push('}');
+		out
 	}
 
 	/// The keys that cannot be edited, for the pages at `urls` (`{ "urls": [...] }`), for a sync
@@ -3172,7 +3160,7 @@ impl Ui {
 			KeyChange::Delete(_) => fail("invalid", format!("the page has no key {key:?}")),
 			KeyChange::Set(..) if self.plan.pages[i].is_virtual => Ok(Origin::Overrides),
 			// A real page that does not have the key: where the config says a new key goes
-			// (RFC §14.2, "書く場所（出所）"). The config has `pages.overrides` when it says
+			// (RFC §14.2, "書き込み先（定義元）"). The config has `pages.overrides` when it says
 			// `overrides`, so the handle has the file.
 			KeyChange::Set(..)
 				if self.new_key_origin(key) == kd_config::NewKeyOrigin::Overrides =>

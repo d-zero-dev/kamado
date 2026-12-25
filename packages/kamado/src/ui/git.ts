@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process';
 
+import { gitTimeout } from '../git-timeout.js';
+
 /** The branch and the commit of a repository, as the header of `kamado ui` shows them. */
 export interface GitInfo {
 	/** The branch that is checked out; `null` for a detached HEAD. */
@@ -27,7 +29,7 @@ function run(cwd: string, args: readonly string[]): Promise<string | null> {
 			args,
 			{
 				cwd,
-				timeout: TIMEOUT_MS,
+				timeout: gitTimeout(TIMEOUT_MS),
 				maxBuffer: MAX_OUTPUT,
 				windowsHide: true,
 				// Only looks: it must not take the lock of a repository that a commit is using.

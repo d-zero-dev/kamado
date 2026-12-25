@@ -25,7 +25,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use kd_jsonc::Value;
@@ -33,7 +34,7 @@ use kd_jsonc::Value;
 pub mod binary;
 
 /// Bump when the format or the meaning of recorded data changes.
-pub const MANIFEST_VERSION: u64 = 5;
+pub const MANIFEST_VERSION: u64 = 6;
 
 /// Recorded as the hash of a dependency that could not be read.
 pub const MISSING_FILE_HASH: &str = "missing";
@@ -129,9 +130,50 @@ pub struct Entry {
 	/// Characters that became `?` inside `<script>` or `<style>` under Shift_JIS.
 	/// Kept so a cached page still feeds the aggregated Shift_JIS warning.
 	pub replaced_chars: Vec<char>,
+	/// What the includes of the page left to report, when there is anything. Boxed because
+	/// nearly every entry has none, and a site has as many entries as pages.
+	pub include_notes: Option<Box<IncludeNotes>>,
 	/// What of `data` the output depends on. Not part of `env`: a change to a key the
 	/// page never read must not rebuild it.
 	pub data: DataDeps,
+}
+
+/// What the includes of a page left to report. Kept in the manifest so a cached page
+/// still feeds the warnings that name the pages of each cause once.
+///
+/// # Example
+///
+/// ```
+/// assert_eq!(kd_build::IncludeNotes::boxed(Vec::new(), Vec::new()), None);
+/// let notes = kd_build::IncludeNotes::boxed(Vec::new(), vec!["/a.html".to_owned()]);
+/// assert_eq!(notes.unwrap().unexpanded, ["/a.html"]);
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IncludeNotes {
+	/// The messages of the includes that could not be read and were skipped.
+	pub failures: Vec<String>,
+	/// The paths of the `@include` comments that no preset expanded.
+	pub unexpanded: Vec<String>,
+}
+
+impl IncludeNotes {
+	/// The notes as an entry holds them: `None` when both lists are empty.
+	///
+	/// # Example
+	///
+	/// ```
+	/// let notes = kd_build::IncludeNotes::boxed(vec!["cannot include".to_owned()], Vec::new());
+	/// assert!(notes.is_some());
+	/// ```
+	#[must_use]
+	pub fn boxed(failures: Vec<String>, unexpanded: Vec<String>) -> Option<Box<IncludeNotes>> {
+		(!failures.is_empty() || !unexpanded.is_empty()).then(|| {
+			Box::new(IncludeNotes {
+				failures,
+				unexpanded,
+			})
+		})
+	}
 }
 
 /// The `data` keys a page that JavaScript renders depends on, with the hash of
@@ -213,6 +255,70 @@ pub fn manifest_path(cache_dir: &str) -> String {
 	format!("{}/{FILE_NAME}", cache_dir.trim_end_matches('/'))
 }
 
+/// Tells apart the temporary files of one process: two threads writing the
+/// same target at once must not write the same temporary file, or the rename
+/// that comes second finds nothing to move.
+static TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
+
+/// Tells apart processes whose ids are the same: containers with their own
+/// process ids can share one cache directory on a volume.
+fn process_nonce() -> u64 {
+	use std::hash::{BuildHasher, Hasher};
+	static NONCE: OnceLock<u64> = OnceLock::new();
+	// The keys of a `RandomState` are random for each process.
+	*NONCE.get_or_init(|| {
+		std::collections::hash_map::RandomState::new()
+			.build_hasher()
+			.finish()
+	})
+}
+
+/// A new name for a temporary file of `target`, next to it.
+fn temp_path(target: &Path) -> PathBuf {
+	let serial = TEMP_SERIAL.fetch_add(1, Ordering::Relaxed);
+	let mut name = target.as_os_str().to_os_string();
+	name.push(format!(
+		".tmp-{}-{:016x}-{serial}",
+		std::process::id(),
+		process_nonce()
+	));
+	PathBuf::from(name)
+}
+
+/// Replaces `target` with `bytes` atomically: writes a temporary file next to
+/// it, then renames it over `target`. A reader sees the old file or the new
+/// one, never a part. When several writers race, the last rename wins and no
+/// one fails; there is no lock. The directory of `target` must exist.
+///
+/// The temporary file is named
+/// `<target>.tmp-<process id>-<random number of the process>-<serial>`, the
+/// serial counting the writes of the process, so that neither other processes
+/// nor other threads write it. It is removed when the write or the rename
+/// fails.
+///
+/// # Errors
+///
+/// The I/O error of the write or the rename.
+///
+/// # Examples
+///
+/// ```
+/// let dir = std::env::temp_dir().join(format!("kd_build_doc_{}", std::process::id()));
+/// std::fs::create_dir_all(&dir).unwrap();
+/// let target = dir.join("cache.bin");
+/// kd_build::write_atomically(&target, b"new").unwrap();
+/// assert_eq!(std::fs::read(&target).unwrap(), b"new");
+/// # std::fs::remove_dir_all(&dir).unwrap();
+/// ```
+pub fn write_atomically(target: &Path, bytes: &[u8]) -> io::Result<()> {
+	let temp = temp_path(target);
+	let written = fs::write(&temp, bytes).and_then(|()| fs::rename(&temp, target));
+	if written.is_err() {
+		let _ = fs::remove_file(&temp);
+	}
+	written
+}
+
 impl Manifest {
 	/// Loads a manifest. `None` when the file is missing, unreadable, corrupt,
 	/// of another version, or has any malformed entry: all mean "full rebuild".
@@ -221,7 +327,8 @@ impl Manifest {
 		binary::decode(&fs::read(path).ok()?)
 	}
 
-	/// Writes the manifest atomically (temp file, then rename).
+	/// Writes the manifest atomically ([`write_atomically`]): when several
+	/// builds write at once, the last one wins.
 	///
 	/// # Errors
 	///
@@ -234,9 +341,7 @@ impl Manifest {
 		let bytes = binary::encode(self).ok_or_else(|| {
 			io::Error::new(io::ErrorKind::InvalidData, "a fingerprint is not a SHA-256")
 		})?;
-		let tmp: PathBuf = target.with_extension(format!("bin.tmp-{}", std::process::id()));
-		fs::write(&tmp, bytes)?;
-		fs::rename(&tmp, target)
+		write_atomically(target, &bytes)
 	}
 
 	/// Compact JSON. Numbers that do not fit a double exactly (mtime in
@@ -288,6 +393,19 @@ impl Manifest {
 					("warnings".to_string(), Value::Array(warnings)),
 					("replacedChars".to_string(), Value::String(replaced)),
 				];
+				let notes = e.include_notes.as_deref();
+				for (name, list) in [
+					("includeFailures", notes.map(|n| &n.failures)),
+					("unexpandedIncludes", notes.map(|n| &n.unexpanded)),
+				] {
+					// Left out when there is nothing, as `data` is.
+					if let Some(list) = list.filter(|l| !l.is_empty()) {
+						fields.push((
+							name.to_string(),
+							Value::Array(list.iter().map(|s| Value::String(s.clone())).collect()),
+						));
+					}
+				}
 				if let Some(data) = data {
 					fields.push(("data".to_string(), data));
 				}
@@ -548,6 +666,7 @@ pub fn check_inputs(
 		deps,
 		warnings: entry.warnings.clone(),
 		replaced_chars: entry.replaced_chars.clone(),
+		include_notes: entry.include_notes.clone(),
 		data: entry.data.clone(),
 	})
 }
@@ -563,6 +682,16 @@ mod tests {
 		let _ = fs::remove_dir_all(&dir);
 		fs::create_dir_all(&dir).unwrap();
 		dir.to_string_lossy().to_string()
+	}
+
+	/// The names of the entries of a directory, sorted.
+	fn names_in(dir: &str) -> Vec<String> {
+		let mut names: Vec<String> = fs::read_dir(dir)
+			.unwrap()
+			.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+			.collect();
+		names.sort();
+		names
 	}
 
 	fn write(root: &str, rel: &str, content: &[u8]) -> String {
@@ -616,6 +745,7 @@ mod tests {
 				deps,
 				warnings: vec!["a warning".to_owned()],
 				replaced_chars: vec!['〜'],
+				include_notes: None,
 				data: DataDeps::None,
 			},
 		);
@@ -644,8 +774,11 @@ mod tests {
 		let m = sample();
 		assert_eq!(
 			m.to_json(),
+			// Behavior change: the manifest is version 6
+			r#"{"version":6,"entries":{"/out/index.html":{"inputPath":"/in/index.tsx","env":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","outputSize":456,"deps":{"/in/index.tsx":[123,1700000000,123456789,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"/in/optional.json":[0,0,0,"missing"]},"warnings":["a warning"],"replacedChars":"〜"}}}"#,
 			// Behavior change: the manifest is version 5
-			r#"{"version":5,"entries":{"/out/index.html":{"inputPath":"/in/index.tsx","env":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","outputSize":456,"deps":{"/in/index.tsx":[123,1700000000,123456789,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"/in/optional.json":[0,0,0,"missing"]},"warnings":["a warning"],"replacedChars":"〜"}}}"# // r#"{"version":4,"entries":{"/out/index.html":{"inputPath":"/in/index.tsx","env":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","outputSize":456,"deps":{"/in/index.tsx":[123,1700000000,123456789,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"/in/optional.json":[0,0,0,"missing"]},"warnings":["a warning"],"replacedChars":"〜"}}}"#, // previous
+			// r#"{"version":5,"entries":{"/out/index.html":{"inputPath":"/in/index.tsx","env":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","outputSize":456,"deps":{"/in/index.tsx":[123,1700000000,123456789,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"/in/optional.json":[0,0,0,"missing"]},"warnings":["a warning"],"replacedChars":"〜"}}}"#, // previous
+			// r#"{"version":4,"entries":{"/out/index.html":{"inputPath":"/in/index.tsx","env":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","outputSize":456,"deps":{"/in/index.tsx":[123,1700000000,123456789,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"/in/optional.json":[0,0,0,"missing"]},"warnings":["a warning"],"replacedChars":"〜"}}}"#, // previous
 		);
 		let root = temp_root("roundtrip");
 		let path = manifest_path(&format!("{root}/nested/cache"));
@@ -653,6 +786,76 @@ mod tests {
 		assert_eq!(Manifest::load(&path), Some(m));
 		assert!(!Path::new(&format!("{path}.tmp-{}", std::process::id())).exists());
 		let _ = fs::remove_dir_all(&root);
+	}
+
+	#[test]
+	fn threads_of_one_process_saving_a_manifest_at_once_all_succeed() {
+		let m = sample();
+		let root = temp_root("threads");
+		let path = manifest_path(&format!("{root}/cache"));
+		let barrier = std::sync::Barrier::new(8);
+		let results: Vec<io::Result<()>> = std::thread::scope(|s| {
+			let handles: Vec<_> = (0..8)
+				.map(|_| {
+					s.spawn(|| {
+						barrier.wait();
+						(0..20).try_for_each(|_| m.save(&path))
+					})
+				})
+				.collect();
+			handles.into_iter().map(|h| h.join().unwrap()).collect()
+		});
+		assert!(results.iter().all(Result::is_ok), "{results:?}");
+		assert_eq!(Manifest::load(&path), Some(m));
+		assert_eq!(names_in(&format!("{root}/cache")), ["build-manifest.bin"]);
+		let _ = fs::remove_dir_all(&root);
+	}
+
+	#[test]
+	fn write_atomically_replaces_the_file_and_leaves_no_temporary_file() {
+		let root = temp_root("atomic");
+		fs::create_dir_all(format!("{root}/sub")).unwrap();
+		let target = format!("{root}/sub/file.bin");
+		write_atomically(Path::new(&target), b"one").unwrap();
+		write_atomically(Path::new(&target), b"two").unwrap();
+		assert_eq!(fs::read(&target).unwrap(), b"two");
+		assert_eq!(names_in(&format!("{root}/sub")), ["file.bin"]);
+		let _ = fs::remove_dir_all(&root);
+	}
+
+	#[test]
+	fn a_failed_rename_leaves_no_temporary_file() {
+		let root = temp_root("atomic_fail");
+		// A directory with an entry cannot be replaced by a file.
+		write(&root, "target/keep", b"x");
+		let target = format!("{root}/target");
+		assert!(write_atomically(Path::new(&target), b"new").is_err());
+		assert_eq!(names_in(&root), ["target"]);
+		let _ = fs::remove_dir_all(&root);
+	}
+
+	#[test]
+	fn a_target_in_a_missing_directory_is_an_error_and_creates_nothing() {
+		let root = temp_root("atomic_missing");
+		let target = format!("{root}/missing/file.bin");
+		let error = write_atomically(Path::new(&target), b"new").unwrap_err();
+		assert_eq!(error.kind(), io::ErrorKind::NotFound);
+		assert_eq!(names_in(&root), Vec::<String>::new());
+		let _ = fs::remove_dir_all(&root);
+	}
+
+	#[test]
+	fn the_temporary_file_is_named_after_the_target_and_the_process() {
+		let target = Path::new("/cache/file.bin");
+		let mut name = target.as_os_str().to_os_string();
+		name.push(format!(".tmp-{}-", std::process::id()));
+		let prefix = name.to_string_lossy().into_owned();
+		let first = temp_path(target).to_string_lossy().into_owned();
+		let second = temp_path(target).to_string_lossy().into_owned();
+		assert!(first.starts_with(&prefix), "{first}");
+		assert_ne!(first, second);
+		// The random number of the process is the same in every name.
+		assert_eq!(first[..prefix.len() + 16], second[..prefix.len() + 16]);
 	}
 
 	#[test]
@@ -735,6 +938,7 @@ mod tests {
 			deps: map,
 			warnings: Vec::new(),
 			replaced_chars: Vec::new(),
+			include_notes: None,
 			data: DataDeps::None,
 		}
 	}

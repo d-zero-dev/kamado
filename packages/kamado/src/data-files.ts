@@ -13,8 +13,8 @@
  */
 import type { DataWorkerInput, DataWorkerMessage } from './data-worker.js';
 
-import { createHash } from 'node:crypto';
-import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
@@ -181,11 +181,17 @@ interface State {
 	/** Why the last run failed. */
 	error: string | undefined;
 	reads: readonly FileStamp[];
-	/** The files the module is made of, as they were when it ran. */
+	/** The files the module is made of, as they were before it ran. */
 	sources: readonly FileStamp[];
 	ranAt: number;
 	failedAt: number;
 	maxAge: number | null;
+}
+
+/** A file to run, with what the files it is made of looked like before any of them ran. */
+interface Job {
+	readonly module: DataModule;
+	readonly sources: readonly FileStamp[];
 }
 
 /** What is written for a key in `<cacheDir>/data/<key>.json`. */
@@ -216,6 +222,9 @@ export interface DataFilesOptions {
 	/** Runs one file, replaceable for the tests (a run is a worker of its own). */
 	readonly run?: (file: DataModule, root: string) => Promise<RunOutcome>;
 }
+
+/** A stamp that no directory has: the next refresh makes the plan again. */
+const UNKNOWN_STAMP = '\0';
 
 /**
  * Maps with at most as many calls at a time as the machine has processors: each run is a
@@ -269,6 +278,8 @@ export class DataFiles {
 	#plan: DataPlan;
 
 	#refreshing: Promise<boolean> | undefined;
+	/** The look that the requests which came during `#refreshing` wait for. */
+	#following: Promise<boolean> | undefined;
 	#scriptStamp = '';
 	readonly #states = new Map<string, State>();
 
@@ -301,21 +312,37 @@ export class DataFiles {
 	 * Runs again the files that are out of date: one of the files they are made of or read
 	 * changed, or they are older than their `maxAge`, or a file was added or removed; a file
 	 * that failed is tried again after a few seconds. Requests that ask at the same time wait
-	 * for the same run.
+	 * for the same run, and the ones that ask while it is going share the look after it.
 	 * @returns whether what the core has to be told changed
 	 */
 	refresh(): Promise<boolean> {
 		const running = this.#refreshing;
-		if (running !== undefined) {
-			// A request that comes while one is running looks again when it is over: what changed
-			// since it began is not seen by it.
-			return running.then(async (changed) => (await this.refresh()) || changed);
+		if (running === undefined) {
+			return this.#look();
 		}
+		// A request that comes while one is running looks again when it is over: what changed since
+		// it began is not seen by it. One look is enough for all that came until then. With one each,
+		// a file that is out of date at every look (it writes to what it is made of) would run as
+		// often as there are requests, one run after the other.
+		this.#following ??= this.#lookAfter(running);
+		return this.#following;
+	}
+	#look(): Promise<boolean> {
 		const run = this.#refresh().finally(() => {
 			this.#refreshing = undefined;
 		});
 		this.#refreshing = run;
 		return run;
+	}
+	async #lookAfter(running: Promise<boolean>): Promise<boolean> {
+		let changed: boolean;
+		try {
+			changed = await running;
+		} finally {
+			// A request that comes from here on may ask for what is saved during the next look.
+			this.#following = undefined;
+		}
+		return (await (this.#refreshing ?? this.#look())) || changed;
 	}
 	/**
 	 * Asks the core for the plan again and runs what is new or changed: the config was
@@ -323,8 +350,7 @@ export class DataFiles {
 	 * data directory having changed.
 	 */
 	async reload(): Promise<void> {
-		// A stamp that no directory has: the next refresh plans again.
-		this.#scriptStamp = '\0';
+		this.#scriptStamp = UNKNOWN_STAMP;
 		await this.refresh();
 	}
 
@@ -334,9 +360,8 @@ export class DataFiles {
 	 */
 	async runAll(): Promise<void> {
 		this.#scriptStamp = await this.#scriptsStamp();
-		const outcomes = await inParallel(this.#plan.modules, (module) =>
-			this.#run(module, true),
-		);
+		const jobs = await this.#jobsOf(this.#plan.modules);
+		const outcomes = await inParallel(jobs, (job) => this.#run(job, true));
 		const failed = outcomes.filter((o): o is string => o !== undefined);
 		if (failed.length > 0) {
 			throw new Error(`data files failed:\n${failed.map((m) => `  ${m}`).join('\n')}`);
@@ -351,16 +376,17 @@ export class DataFiles {
 	 */
 	async start(): Promise<void> {
 		this.#scriptStamp = await this.#scriptsStamp();
-		await inParallel(this.#plan.modules, async (module) => {
-			const cached = await this.#fromDisk(module);
+		const jobs = await this.#jobsOf(this.#plan.modules);
+		await inParallel(jobs, async (job) => {
+			const cached = await this.#fromDisk(job);
 			if (cached !== undefined) {
-				this.#states.set(module.key, cached);
+				this.#states.set(job.module.key, cached);
 				this.#options.verbose?.(
-					`data ${module.key}: cache (${this.#age(cached)}, hash ${hashOf(cached.value?.value)})`,
+					`data ${job.module.key}: cache (${this.#age(cached)}, hash ${hashOf(cached.value?.value)})`,
 				);
 				return;
 			}
-			await this.#run(module, false);
+			await this.#run(job, false);
 		});
 	}
 
@@ -379,14 +405,14 @@ export class DataFiles {
 	}
 	/**
 	 * The state of a file from the disk, when it is still good: nothing it is made of or read changed, and it is not older than its `maxAge`.
-	 * @param module - The file
+	 * @param job - The file, with the stamps of what it is made of
 	 */
-	async #fromDisk(module: DataModule): Promise<State | undefined> {
+	async #fromDisk(job: Job): Promise<State | undefined> {
+		const { module, sources } = job;
 		const entry = await this.#readEntry(module);
 		if (entry === undefined) {
 			return undefined;
 		}
-		const sources = await this.#stampsOf(module.sources);
 		const sameSources =
 			entry.sources.length === sources.length &&
 			entry.sources.every(
@@ -446,12 +472,19 @@ export class DataFiles {
 	async #refresh(): Promise<boolean> {
 		this.#changed = false;
 		const scripts = await this.#scriptsStamp();
-		// What each file looks like now, asked once for all the decisions below.
+		// What each file looks like now, asked once for all the decisions below. What the sources
+		// look like is also what a run is recorded with: asked before the plan is made again, so
+		// that a save made while it is made is a change at the next request.
+		const seen = new Map<string, string>();
 		const looks = new Map<string, { sources: boolean; reads: boolean }>();
 		await Promise.all(
 			[...this.#states].map(async ([key, state]) => {
+				const sources = await this.#stampsOf(state.sources.map((s) => s.path));
+				for (const source of sources) {
+					seen.set(source.path, source.stamp);
+				}
 				looks.set(key, {
-					sources: await unchanged(state.sources),
+					sources: sources.every((s, i) => s.stamp === state.sources[i]!.stamp),
 					reads: await unchanged(state.reads),
 				});
 			}),
@@ -463,6 +496,7 @@ export class DataFiles {
 			// core compiles them again and tells what they are made of.
 			// The stamp is kept only when the plan was made: a data file that does not compile
 			// is looked at again by the next request, and not forgotten.
+			const { dataDir } = this.#plan;
 			try {
 				this.#plan = this.#options.replan?.() ?? this.#plan;
 			} catch (error) {
@@ -471,8 +505,10 @@ export class DataFiles {
 				);
 				return false;
 			}
-			// Of the directory of the plan that was just made, which a config may have changed.
-			this.#scriptStamp = await this.#scriptsStamp();
+			// From before the plan was made: a file added while it was made may not be in it, and is a
+			// change at the next request. When the config names another directory, the stamp is not of
+			// that one: the next request makes the plan once more.
+			this.#scriptStamp = this.#plan.dataDir === dataDir ? scripts : UNKNOWN_STAMP;
 			const keys = new Set(this.#plan.modules.map((m) => m.key));
 			for (const key of this.#states.keys()) {
 				if (!keys.has(key)) {
@@ -512,19 +548,43 @@ export class DataFiles {
 			);
 		});
 		await inParallel(
-			this.#plan.modules.filter((_, i) => due[i]),
-			(m) => this.#run(m, false),
+			await this.#jobsOf(
+				this.#plan.modules.filter((_, i) => due[i]),
+				seen,
+			),
+			(job) => this.#run(job, false),
 		);
 		return this.#changed;
 	}
 
 	/**
+	 * What to run, with what the files each one is made of look like. Asked for all of them before
+	 * any runs: a save made while one runs, or while it waits for its turn, is not part of what it
+	 * returns, and the next request has to see it as a change.
+	 * @param modules - The files to run
+	 * @param seen - The stamps already taken before the plan was made, used in place of new ones
+	 */
+	async #jobsOf(
+		modules: readonly DataModule[],
+		seen?: ReadonlyMap<string, string>,
+	): Promise<Job[]> {
+		return Promise.all(
+			modules.map(async (module) => ({
+				module,
+				sources: await this.#stampsOf(module.sources, seen),
+			})),
+		);
+	}
+
+	/**
 	 * Runs one file and records what came of it.
-	 * @param module - The file
+	 * @param job - The file, with the stamps of what it is made of from before the run: the result
+	 * is recorded with those, and not with what the files look like when it is over
 	 * @param strict - A build: a failure is not softened by an old value
 	 * @returns the message of the failure, naming the file, or `undefined`
 	 */
-	async #run(module: DataModule, strict: boolean): Promise<string | undefined> {
+	async #run(job: Job, strict: boolean): Promise<string | undefined> {
+		const { module, sources } = job;
 		const started = performance.now();
 		const before = this.#states.get(module.key);
 		const outcome = await (this.#options.run ?? runDataFile)(module, this.#options.root);
@@ -542,7 +602,7 @@ export class DataFiles {
 				value: previous,
 				error: message,
 				reads: outcome.reads,
-				sources: await this.#stampsOf(module.sources),
+				sources,
 				ranAt: before?.ranAt ?? 0,
 				failedAt: this.#now(),
 				maxAge: before?.maxAge ?? disk?.maxAge ?? null,
@@ -563,7 +623,6 @@ export class DataFiles {
 			}
 			return `${name}: ${message}`;
 		}
-		const sources = await this.#stampsOf(module.sources);
 		const state: State = {
 			module,
 			value: { value: outcome.value },
@@ -607,8 +666,13 @@ export class DataFiles {
 		return names.map((n, i) => `${n}:${stamps[i]}`).join('|');
 	}
 
-	async #stampsOf(files: readonly string[]): Promise<FileStamp[]> {
-		return Promise.all(files.map(async (f) => ({ path: f, stamp: await stampOf(f) })));
+	async #stampsOf(
+		files: readonly string[],
+		seen?: ReadonlyMap<string, string>,
+	): Promise<FileStamp[]> {
+		return Promise.all(
+			files.map(async (f) => ({ path: f, stamp: seen?.get(f) ?? (await stampOf(f)) })),
+		);
 	}
 
 	async #toDisk(module: DataModule, state: State): Promise<void> {
@@ -624,15 +688,18 @@ export class DataFiles {
 			maxAge: state.maxAge,
 		};
 		const file = this.#cacheFile(module.key);
+		// A temporary file and a rename: a server that starts while a build writes must not
+		// read half a file. The random part keeps apart the writers of one process, which share
+		// the pid (`build()` and `start()` called side by side, or from two worker threads):
+		// two writing one temporary file would rename each other's half-written content.
+		const temporary = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
 		try {
 			await mkdir(path.dirname(file), { recursive: true });
-			// A temporary file and a rename: a server that starts while a build writes must not
-			// read half a file.
-			const temporary = `${file}.${process.pid}.tmp`;
 			await writeFile(temporary, JSON.stringify(entry));
 			await rename(temporary, file);
 		} catch {
 			// The cache is an optimisation; a directory that cannot be written costs a run.
+			await rm(temporary, { force: true }).catch(() => {});
 		}
 	}
 }

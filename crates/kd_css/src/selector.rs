@@ -12,6 +12,8 @@
 //! selector is at worst left unminified. cssnano's `:is()` folding of
 //! selector lists with a shared prefix is not done.
 
+use crate::counters;
+
 /// How deep `:is(:not(...))` is rewritten.
 const MAX_DEPTH: usize = 32;
 
@@ -83,15 +85,18 @@ fn takes_selector_list(name: &str) -> bool {
 		name,
 		":is"
 			| ":where"
-			| ":not" | ":has"
+			| ":not"
+			| ":has"
 			| ":matches"
 			| ":-webkit-any"
 			| ":-moz-any"
-			| ":any" | ":host"
+			| ":any"
+			| ":host"
 			| ":host-context"
 			| "::slotted"
 			| ":slotted"
-			| "::cue" | "::cue-region"
+			| "::cue"
+			| "::cue-region"
 	)
 }
 
@@ -575,10 +580,12 @@ pub fn minify_selector_list(sel: &str, keyframe: bool) -> String {
 	}
 	let parts = split_top_level(trimmed);
 	if parts.len() == 1 {
+		counters::bump("selector");
 		return minify_complex(parts[0], keyframe, 0);
 	}
 	let mut list: Vec<String> = Vec::with_capacity(parts.len());
 	for part in parts {
+		counters::bump("selector");
 		let m = minify_complex(part, keyframe, 0);
 		list.push(m);
 	}

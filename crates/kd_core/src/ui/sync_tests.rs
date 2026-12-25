@@ -452,3 +452,125 @@ fn the_keys_of_a_module_and_a_sidecar_and_an_entry_of_pages_overrides_are_told_a
 	assert_eq!(told.get("/s.html"), Some(&Value::Object(Vec::new())));
 	assert_eq!(told.get("/v/"), Some(&Value::Object(Vec::new())));
 }
+
+#[test]
+fn the_text_of_a_sync_is_the_text_a_tree_of_values_writes() {
+	// A page with a sidecar and an entry in `pages.overrides` (`hashes` of both, `overridesKeys`),
+	// a page without either, a virtual page, a config that names a key for the URL and two keys
+	// that go to `pages.overrides`, and two warnings of the plan: every member of the answer,
+	// written as a tree of values, is the text of `sync_pages`.
+	let site = Site::new("same_text");
+	site.write("src/entered.html", "<p>e</p>\n");
+	site.write("src/entered.json", r#"{"title":"E \"quoted\" é"}"#);
+	site.write("src/plain.html", "---\ntitle: Plain\n---\n<p>p</p>\n");
+	for (file, url) in [
+		("a1", "/x/a.html"),
+		("a2", "/x/a.html"),
+		("b1", "/x/b.html"),
+		("b2", "/x/b.html"),
+	] {
+		site.write(
+			&format!("src/{file}.html"),
+			&format!("---\npath: \"{url}\"\n---\n<p>x</p>\n"),
+		);
+	}
+	site.write(
+		"pages.overrides.json",
+		r#"{"version":1,"pages":[{"url":"/entered.html","meta":{"order":1,"nav":true}},{"url":"/virtual/","virtual":true,"meta":{"title":"V"}}]}"#,
+	);
+	let mut ui = site.open(
+		r#", "pages": { "overrides": "pages.overrides.json", "outputPathField": "path" }, "ui": { "keys": { "order": { "newKeyOrigin": "overrides" }, "title": { "newKeyOrigin": "overrides" } } }"#,
+	);
+	let text = ui.sync_pages();
+	assert_eq!(ui.plan.warnings.len(), 2, "{:?}", ui.plan.warnings);
+
+	let hash_of = |page: &Page, path: &str| {
+		page.deps
+			.get(path)
+			.map(|d| d.hash.as_str())
+			.filter(|h| *h != kd_build::MISSING_FILE_HASH)
+			.map_or(Value::Null, |h| Value::String(h.to_owned()))
+	};
+	let pages: Vec<Value> = ui
+		.plan
+		.pages
+		.iter()
+		.map(|page| {
+			let Value::Object(mut fields) = crate::page_map::oracle_entry(page) else {
+				panic!("an entry is an object")
+			};
+			let (input, sidecar) = if page.is_virtual {
+				(Value::Null, Value::Null)
+			} else {
+				(
+					hash_of(page, &page.file.input_path),
+					hash_of(page, &crate::sidecar_path(&page.file.input_path)),
+				)
+			};
+			fields.push((
+				"hashes".to_owned(),
+				Value::Object(vec![
+					("input".to_owned(), input),
+					("sidecar".to_owned(), sidecar),
+				]),
+			));
+			if page.file.url == "/entered.html" {
+				fields.push((
+					"overridesKeys".to_owned(),
+					Value::Array(vec![
+						Value::String("order".to_owned()),
+						Value::String("nav".to_owned()),
+					]),
+				));
+			}
+			Value::Object(fields)
+		})
+		.collect();
+	let strings =
+		|texts: &[String]| Value::Array(texts.iter().cloned().map(Value::String).collect());
+	let expected = Value::Object(vec![
+		("version".to_owned(), Value::Number(ui.version as f64)),
+		("overridesHash".to_owned(), ui.overrides_hash_json()),
+		(
+			"inputDir".to_owned(),
+			Value::String(format!("{}/src", site.root)),
+		),
+		(
+			"overridesFile".to_owned(),
+			Value::String(format!("{}/pages.overrides.json", site.root)),
+		),
+		(
+			"outputPathField".to_owned(),
+			Value::String("path".to_owned()),
+		),
+		("pages".to_owned(), Value::Array(pages)),
+		("warnings".to_owned(), strings(&ui.plan.warnings)),
+		(
+			"newKeysInOverrides".to_owned(),
+			strings(&["order".to_owned(), "title".to_owned()]),
+		),
+	])
+	.to_json();
+	assert_eq!(text, expected);
+
+	// The comparison is not an empty one: what the hashes of the three kinds of page are.
+	let answer = parse(&text);
+	let hashes = |url: &str| {
+		page(&answer, url)
+			.get("hashes")
+			.map(Value::to_json)
+			.unwrap()
+	};
+	assert!(
+		!hashes("/entered.html").contains("null"),
+		"{}",
+		hashes("/entered.html")
+	);
+	assert!(hashes("/plain.html").contains(r#""sidecar":null"#));
+	assert!(!hashes("/plain.html").contains(r#""input":null"#));
+	assert_eq!(hashes("/virtual/"), r#"{"input":null,"sidecar":null}"#);
+	assert_eq!(
+		answer.get("newKeysInOverrides").map(Value::to_json),
+		Some(r#"["order","title"]"#.to_string())
+	);
+}

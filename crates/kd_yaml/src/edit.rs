@@ -32,6 +32,8 @@
 
 use std::fmt;
 
+use kd_jsonc::{Escape, is_unseen};
+
 use crate::{Error, Fence, Value, bom_len, parse, resolve_plain, top_level_entries};
 
 /// Why an edit was refused.
@@ -416,14 +418,14 @@ fn render_key(key: &str) -> String {
 	if simple {
 		key.to_string()
 	} else {
-		Value::String(key.to_string()).to_json()
+		Value::String(key.to_string()).to_json_escaped(Escape::Yaml)
 	}
 }
 
 fn render_value(value: &Value) -> String {
 	match value {
 		Value::String(s) => render_string(s),
-		other => other.to_json(),
+		other => other.to_json_escaped(Escape::Yaml),
 	}
 }
 
@@ -589,11 +591,11 @@ fn render_string(s: &str) -> String {
 		&& !s.contains(": ")
 		&& !s.contains(" #")
 		&& !s.ends_with(':')
-		&& !s.chars().any(char::is_control);
+		&& !s.chars().any(is_unseen);
 	if plain_ok {
 		s.to_string()
 	} else {
-		Value::String(s.to_string()).to_json()
+		Value::String(s.to_string()).to_json_escaped(Escape::Yaml)
 	}
 }
 
@@ -744,9 +746,7 @@ fn render_block(s: &str, style: &BlockStyle, eol: &str) -> Option<String> {
 	let body = s.trim_end_matches('\n');
 	let newlines = s.len() - body.len();
 	if body.is_empty()
-		|| body
-			.chars()
-			.any(|c| (c.is_control() && c != '\n') || matches!(c, '\u{2028}' | '\u{2029}'))
+		|| body.chars().any(|c| is_unseen(c) && c != '\n')
 		|| body.split('\n').any(|l| l.ends_with(' '))
 	{
 		return None;
@@ -885,7 +885,8 @@ fn fold_at(text: &str, width: usize) -> Vec<String> {
 	for i in 0..=b.len() {
 		let breaks = i == b.len()
 			|| (b[i] == b' '
-				&& i > 0 && b[i - 1] != b' '
+				&& i > 0
+				&& b[i - 1] != b' '
 				&& b.get(i + 1).is_some_and(|n| *n != b' '));
 		if !breaks {
 			continue;
@@ -1635,6 +1636,97 @@ mod tests {
 		);
 	}
 
+	/// Characters that `kd_jsonc::is_unseen` lists (a right-to-left override, a zero width space, a
+	/// bidirectional isolate, a soft hyphen, a line separator, the bell, NEL), and one beyond
+	/// U+FFFF, with the escape each is written as.
+	const UNSEEN: [(char, &str); 8] = [
+		('\u{202e}', "\\u202e"),
+		('\u{200b}', "\\u200b"),
+		('\u{2066}', "\\u2066"),
+		('\u{ad}', "\\u00ad"),
+		('\u{2028}', "\\u2028"),
+		('\u{7}', "\\u0007"),
+		('\u{85}', "\\u0085"),
+		('\u{1d173}', "\\U0001d173"),
+	];
+
+	#[test]
+	fn an_unseen_character_is_written_as_an_escape_in_double_quotes() {
+		for (c, escape) in UNSEEN {
+			let v = format!("a{c}b");
+			let out = set_key("---\nt: x\n---\n", "t", &s(&v)).unwrap();
+			assert_eq!(out, format!("---\nt: \"a{escape}b\"\n---\n"), "{c:?}");
+			let meta = crate::split_front_matter(&out).unwrap().0.unwrap();
+			assert_eq!(meta.get("t"), Some(&s(&v)), "{out:?}");
+		}
+	}
+
+	#[test]
+	fn a_value_with_an_unseen_character_replaces_a_block_with_double_quotes() {
+		for doc in [
+			"---\nnote: |\n  a\nnext: 1\n---\n",
+			"---\nnote: >-\n  a\nnext: 1\n---\n",
+		] {
+			for (c, escape) in UNSEEN {
+				let v = format!("one\ntwo{c}\n");
+				let out = set_key(doc, "note", &s(&v)).unwrap();
+				assert_eq!(
+					out,
+					format!("---\nnote: \"one\\ntwo{escape}\\n\"\nnext: 1\n---\n"),
+					"{doc:?} {c:?}"
+				);
+				let meta = crate::split_front_matter(&out).unwrap().0.unwrap();
+				assert_eq!(meta.get("note"), Some(&s(&v)), "{out:?}");
+			}
+		}
+	}
+
+	#[test]
+	fn a_character_that_is_seen_is_not_escaped() {
+		// the joiners and the variation selector that letters and emoji need, the ideographic space
+		for v in [
+			"a\u{200d}b",
+			"a\u{200c}b",
+			"\u{2764}\u{fe0f}",
+			"全角\u{3000}空白",
+			"😀",
+		] {
+			let out = set_key("---\nt: x\n---\n", "t", &s(v)).unwrap();
+			assert_eq!(out, format!("---\nt: {v}\n---\n"), "{v:?}");
+		}
+	}
+
+	#[test]
+	fn setting_the_value_an_entry_has_changes_no_byte_even_if_it_was_written_with_an_unseen_character()
+	 {
+		let doc = "---\ntitle: x\u{202e}y\nnote: |\n  a\u{200b}b\nother: 1\n---\n";
+		let (title, note) = (s("x\u{202e}y"), s("a\u{200b}b\n"));
+		assert_eq!(set_key(doc, "title", &title).unwrap(), doc);
+		assert_eq!(set_key(doc, "note", &note).unwrap(), doc);
+		let ops = [KeyOp::Set("title", &title), KeyOp::Set("note", &note)];
+		assert_eq!(edit_keys(doc, &ops).unwrap(), doc);
+	}
+
+	#[test]
+	fn an_unseen_character_in_an_array_an_object_or_a_new_key_is_an_escape_too() {
+		let doc = "---\nt: x\n---\n";
+		let value = Value::Array(vec![
+			s("a\u{202e}b\u{1d173}"),
+			Value::Object(vec![("k\u{200b}".to_owned(), s("\u{2066}"))]),
+		]);
+		let out = set_key(doc, "list", &value).unwrap();
+		assert_eq!(
+			out,
+			"---\nt: x\nlist: [\"a\\u202eb\\U0001d173\",{\"k\\u200b\":\"\\u2066\"}]\n---\n"
+		);
+		let meta = crate::split_front_matter(&out).unwrap().0.unwrap();
+		assert_eq!(meta.get("list"), Some(&value), "{out:?}");
+		let out = set_key(doc, "k\u{202e}", &s("v")).unwrap();
+		assert_eq!(out, "---\nt: x\n\"k\\u202e\": v\n---\n");
+		let meta = crate::split_front_matter(&out).unwrap().0.unwrap();
+		assert_eq!(meta.get("k\u{202e}"), Some(&s("v")), "{out:?}");
+	}
+
 	#[test]
 	fn the_blank_lines_a_keep_block_holds_go_with_its_value() {
 		let value = |doc: &str, key: &str| {
@@ -1913,6 +2005,34 @@ mod tests {
 #[cfg(test)]
 mod edit_keys_tests {
 	use super::*;
+
+	#[test]
+	fn keys_changed_together_are_written_without_the_unseen_characters() {
+		let hidden = Value::String("a\u{202e}b\u{1d173}".to_string());
+		let escaped = r#""a\u202eb\U0001d173""#;
+		let nested = Value::Array(vec![hidden.clone()]);
+		let doc = "---\ntitle: A\nnote: |\n  x\nlayout: y\n---\nbody\n";
+		// a plain value, a block that is replaced, a new key, a new key that is not simple
+		let ops = [
+			KeyOp::Set("title", &hidden),
+			KeyOp::Set("note", &hidden),
+			KeyOp::Set("list", &nested),
+			KeyOp::Set("k\u{202e}", &hidden),
+		];
+		let out = edit_keys(doc, &ops).unwrap();
+		assert_eq!(
+			out,
+			format!(
+				"---\ntitle: {escaped}\nnote: {escaped}\nlayout: y\nlist: [{escaped}]\n\"k\\u202e\": {escaped}\n---\nbody\n"
+			)
+		);
+		assert_eq!(out, one_by_one(doc, &ops).unwrap());
+		let meta = crate::split_front_matter(&out).unwrap().0.unwrap();
+		assert_eq!(meta.get("title"), Some(&hidden));
+		assert_eq!(meta.get("note"), Some(&hidden));
+		assert_eq!(meta.get("list"), Some(&nested));
+		assert_eq!(meta.get("k\u{202e}"), Some(&hidden));
+	}
 
 	/// What `edit_keys` has to give: the changes made one after the other.
 	fn one_by_one(doc: &str, ops: &[KeyOp<'_>]) -> Result<String, (usize, EditError)> {

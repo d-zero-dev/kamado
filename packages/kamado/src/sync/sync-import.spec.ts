@@ -9,6 +9,8 @@ import path from 'node:path';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 
+import { waitFor } from '../wait-for.test-util.js';
+
 const core = {
 	uiOpen: vi.fn<(configPath: string, optionsJson: string) => string>(),
 	uiServer: vi.fn<(handle: string) => string>(),
@@ -286,7 +288,7 @@ describe('runSync (import)', () => {
 				other = run;
 			},
 		}).catch((error: unknown) => error);
-		await vi.waitFor(() => expect(other).toBeDefined());
+		await waitFor(() => expect(other).toBeDefined());
 		// another sync of the same process ends: the first one is not its to stop
 		await runSync(config, script(SAME), { write: () => {} });
 		let settled = false;

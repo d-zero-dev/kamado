@@ -1,40 +1,41 @@
 name: Test
 
+# The Minimum CI (rule 32). Required checks: ci-ok and lines-check.
+# sync/** carries the merge of a release back to dev, tested before dev moves (rule 25).
+# Every job runs on Linux, as GitHub often has no macOS runner to give. The wider checks,
+# macOS included, run in the Full CI (full-ci.yml).
+# The merge queue of dev runs this check on the PR put on top of the latest
+# dev, so a PR does not have to be brought up to date by hand.
 on:
-  push:
-    branches:
-      - v3
   pull_request:
-    branches:
-      - main
-      - dev
-      - v3
-  # The merge queue of dev runs this check on the PR put on top of the latest
-  # dev, so a PR does not have to be brought up to date by hand.
+    branches: [dev, v1, main]
+  push:
+    branches: ['sync/**']
   merge_group:
+
+permissions:
+  contents: read
 
 jobs:
   test:
-    strategy:
-      matrix:
-        os:
-          - macOS-latest
-        node: [26]
-
-    runs-on: ${{ matrix.os }}
-
+    runs-on: ubuntu-latest
+    # One test that hangs ends after 10 minutes (vitest.config.ts); several in a row would hold the
+    # runner for hours. The job takes less than 20 minutes.
+    timeout-minutes: 60
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ matrix.node }}
+          node-version-file: package.json
 
       - name: Enable Corepack and setup Yarn v4
         run: |
-          npm install -g corepack
+          npm install --global corepack@0.37.0
           corepack enable
           yarn --version
 
@@ -43,7 +44,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: '**/node_modules'
-          key: os-${{ matrix.os }}-node${{ matrix.node }}-${{ hashFiles('yarn.lock') }}
+          key: os-ubuntu-latest-node26-${{ hashFiles('yarn.lock') }}
 
       - name: Install dependencies for Renovate/Dependabot
         if: github.actor == 'renovate[bot]' || github.actor == 'dependabot[bot]'
@@ -56,17 +57,95 @@ jobs:
       - name: Compile
         run: yarn build
 
-      # `yarn lint:check` runs rustfmt and clippy too. The version is the one of rust.yml, publish.yml
-      # and bench-cold.yml, which pin it there (and not in a rust-toolchain.toml, which makes every
-      # local `cargo` reinstall it): change all of them together.
+      # `yarn lint:check` runs rustfmt and clippy too.
       - name: Install Rust toolchain
-        run: |
-          rustup toolchain install 1.98.1 --profile minimal --component rustfmt --component clippy
-          rustup default 1.98.1
-          rustc --version
+        uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt clippy
 
       - name: Lint
         run: yarn lint:check
 
       - name: Test
         run: yarn test
+
+  # A required check, so that an update of the Rust toolchain can merge by itself. rust.yml
+  # runs these tests too, but only for a change to Rust: a required check cannot depend on
+  # a path filter, which leaves it missing.
+  rust-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+      - run: npm install --global corepack@0.37.0
+      - run: corepack enable
+      # Some tests run the esbuild binary of node_modules.
+      - run: yarn install --immutable
+      - uses: ./.github/actions/setup-rust
+      - run: cargo test --locked --offline --workspace
+
+  commit-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+      - run: npm install --global corepack@0.37.0
+      - run: corepack enable
+      - run: yarn install --immutable
+      - run: yarn release-automation commit-check --base ${{ github.base_ref }}
+
+  lines-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+      - run: npm install --global corepack@0.37.0
+      - run: corepack enable
+      - run: yarn install --immutable
+      - run: yarn release-automation lines-check
+
+  ci-ok:
+    if: always()
+    needs: [test, rust-test, commit-check]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      # `needs.*.result` misses a job that was cancelled because no runner could be
+      # acquired ("The job was not acquired by Runner"), so the conclusion of every job
+      # in `needs` is read from this run as well: it must be success. Only commit-check
+      # may be skipped, and not on a pull request, where it runs. The other jobs are not
+      # read, as lines-check (required by itself) may still be running. A job is found by
+      # its id, so a job in `needs` takes no `name:`, no matrix and no `uses:`. The
+      # results in `needs` are checked last, so that the jobs are named first.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+          NEEDS_FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | {name, conclusion}')
+          unfinished=$(jq -rs --argjson needs "$NEEDS" '
+            . as $jobs
+            | $needs | keys[] as $name
+            | [$jobs[] | select(.name == $name) | .conclusion]
+            | if length == 0 then [null] else . end
+            | .[]
+            | select(. != "success" and ($name != "commit-check" or . != "skipped" or env.GITHUB_EVENT_NAME == "pull_request"))
+            | "\($name): \(.)"
+          ' <<< "$jobs")
+          if [ -n "$unfinished" ]; then
+            echo "$unfinished"
+            exit 1
+          fi
+          test "$NEEDS_FAILED" = false

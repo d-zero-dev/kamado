@@ -97,7 +97,7 @@ export const en = {
 	'diff.reverted': '{name} put back to the value of HEAD',
 	'diff.headMoved':
 		'The commit that is checked out changed: nothing was written, and the marks were read again',
-	'diff.noHead': 'There is no commit to go back to: nothing was written',
+	'diff.noHead': 'The commit to go back to cannot be read: nothing was written',
 	'legend.where': 'Where a value is written:',
 	'legend.inFile': 'no label = the page file',
 	'legend.sidecar': 'sidecar = the .json next to the page',
@@ -241,8 +241,11 @@ export const en = {
 	'sync.unsaved':
 		'{count} file(s) have changes that git cannot bring back (not committed, or ignored)',
 	'sync.unsavedMore': 'and {count} more',
+	'sync.nameSeparator': ', ',
+	'sync.gitDidNotAnswer':
+		'git failed or did not answer in time, so it is not known whether these changes can be brought back (check them with git status before you apply them)',
 	'sync.gitUnavailable':
-		'git cannot bring these changes back (this is not a repository, or nothing is committed yet)',
+		'git cannot bring these changes back (this is not a repository, nothing is committed yet, or git is not installed)',
 	'sync.conflictTitle': 'The files changed meanwhile',
 	'sync.conflictBody': 'Nothing was applied. Run the sync again.',
 	'sync.conflictBodyExport': 'Nothing was written. Run the sync again.',
@@ -253,7 +256,13 @@ export const en = {
 	'sync.refusedBodyExport': 'Nothing was written.',
 	'sync.failuresMore': '{count} more not listed',
 	'sync.applied':
-		'Applied “{name}” ({count} edit(s)). Look at the result with git diff; use git reset for what you do not want.',
+		'Applied “{name}” ({count} edit(s)). Look at the result with git diff and git status. To undo, use git restore for the changed and deleted files, and delete the files that were added.',
+	'sync.appliedUnsaved':
+		'Applied “{name}” ({count} edit(s)). Look at the result with git diff and git status. To undo, use git restore for the changed and deleted files, and delete the files that were added. git cannot bring back what {files} file(s) held before (not committed, or ignored; paths from dir.input): {names}. git restore on them also discards the changes that were not committed. Leave untracked and ignored files out of git restore: it fails on them. Before you delete an added file, check that it is not where one of them was moved to: it may be the only copy.',
+	'sync.appliedGitDidNotAnswer':
+		'Applied “{name}” ({count} edit(s)). git failed or did not answer in time before the apply, so it is not known which files git can bring back. Check git status before you use git restore.',
+	'sync.appliedNoGit':
+		'Applied “{name}” ({count} edit(s)). git cannot bring the files back (git is not installed, this is not a repository, or nothing is committed yet).',
 	'sync.cancelled': 'Sync “{name}” was cancelled',
 	'sync.failedStatus': 'Sync “{name}” failed: {message}',
 	'sync.notStarted': 'Sync “{name}” was not started: {message}',
@@ -373,7 +382,7 @@ export const ja: Record<MessageKey, string> = {
 	'diff.reverted': '{name} を HEAD の値に戻しました',
 	'diff.headMoved':
 		'チェックアウトしているコミットが変わったので、何も書き込まず、印を読み直しました',
-	'diff.noHead': '戻す先のコミットがありません。何も書き込んでいません',
+	'diff.noHead': '戻す先のコミットを読み取れません。何も書き込んでいません',
 	'legend.where': '値の書き場所:',
 	'legend.inFile': 'ラベルなし＝ページのファイル',
 	'legend.sidecar': 'sidecar＝ページの隣の .json',
@@ -520,8 +529,11 @@ export const ja: Record<MessageKey, string> = {
 	'sync.unsaved':
 		'{count} 件のファイルは、コミットされていない変更があるか git の対象外のため、git で戻せません',
 	'sync.unsavedMore': 'ほか {count} 件',
+	'sync.nameSeparator': '、',
+	'sync.gitDidNotAnswer':
+		'git が失敗したか時間内に応答しないため、これらの変更を git で戻せるかは分かりません（適用する前に git status で確かめてください）',
 	'sync.gitUnavailable':
-		'git で戻せません（リポジトリではないか、まだコミットがありません）',
+		'git で戻せません（リポジトリではないか、まだコミットがないか、git がありません）',
 	'sync.conflictTitle': '途中でファイルが変わりました',
 	'sync.conflictBody': '何も適用していません。もう一度実行してください。',
 	'sync.conflictBodyExport': '何も書き出していません。もう一度実行してください。',
@@ -532,7 +544,13 @@ export const ja: Record<MessageKey, string> = {
 	'sync.refusedBodyExport': '何も書き出していません。',
 	'sync.failuresMore': 'ほか {count} 件は一覧にありません',
 	'sync.applied':
-		'「{name}」を適用しました（{count} 件の編集）。結果は git diff で確かめ、不要なら git reset で戻します。',
+		'「{name}」を適用しました（{count} 件の編集）。結果は git diff と git status で確かめてください。戻すときは、変更・削除されたファイルを git restore で戻し、追加されたファイルを消します。',
+	'sync.appliedUnsaved':
+		'「{name}」を適用しました（{count} 件の編集）。結果は git diff と git status で確かめてください。戻すときは、変更・削除されたファイルを git restore で戻し、追加されたファイルを消します。次の {files} 件は、コミットされていない変更があったか git の対象外のため、git では適用前の内容に戻せません（パスは dir.input からの相対）: {names}。これらに git restore を使うと、コミットされていない変更も失われます。未追跡のファイルと git の対象外のファイルは git restore に指定しないでください（指定すると失敗します）。追加されたファイルは、これらの移動先で唯一の控えかもしれないので、消す前に確かめてください。',
+	'sync.appliedGitDidNotAnswer':
+		'「{name}」を適用しました（{count} 件の編集）。適用前に git が失敗したか時間内に応答しなかったため、どのファイルを git で戻せるかは分かりません。git restore を使う前に git status で確かめてください。',
+	'sync.appliedNoGit':
+		'「{name}」を適用しました（{count} 件の編集）。git では戻せません（git がないか、リポジトリではないか、まだコミットがありません）。',
 	'sync.cancelled': '同期「{name}」をキャンセルしました',
 	'sync.failedStatus': '同期「{name}」が失敗しました: {message}',
 	'sync.notStarted': '同期「{name}」を始められませんでした: {message}',

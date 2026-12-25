@@ -190,10 +190,14 @@ pub fn set_key(
 					Some(b'"') => '"',
 					_ => quote,
 				};
+				let rendered = render(value, quote);
+				if is_the_value(&src[m.value_start..m.value_end], &rendered, value, jsx, ts) {
+					return Ok(src.to_string());
+				}
 				return Ok(format!(
 					"{}{}{}",
 					&src[..m.value_start],
-					render(value, quote),
+					rendered,
 					&src[m.value_end..]
 				));
 			}
@@ -378,7 +382,10 @@ pub fn edit_keys(
 				Some(b'"') => '"',
 				_ => quote,
 			};
-			replaced.push((m.value_start, m.value_end, render(value, quote)));
+			let rendered = render(value, quote);
+			if !is_the_value(&src[m.value_start..m.value_end], &rendered, value, jsx, ts) {
+				replaced.push((m.value_start, m.value_end, rendered));
+			}
 		} else {
 			added.push((
 				format!("{}{}", render_key(key, quote), style.key_sep),
@@ -680,6 +687,22 @@ fn has_proto_key(value: &Const) -> bool {
 	}
 }
 
+/// Whether the key whose value is written `existing` already has `value`: a set of it changes no
+/// byte (RFC section 14.2). It does when what is written is what would be written, and when the
+/// text has a character that is not seen written as it is (a module that was written before the
+/// characters were escaped, or by hand), where this module writes an escape, and reads as `value`.
+/// The text is read only in that case, which is rare, so a set costs no more than it did.
+fn is_the_value(existing: &str, rendered: &str, value: &Const, jsx: bool, ts: bool) -> bool {
+	existing == rendered
+		|| (existing
+			.chars()
+			.any(|c| kd_jsonc::is_unseen(c) && !c.is_ascii_whitespace())
+			&& matches!(
+				crate::extract_meta(&format!("export const meta = {{ k: {existing} }};"), jsx, ts),
+				Ok(Some(Const::Object(members))) if members.len() == 1 && members[0].1 == *value
+			))
+}
+
 fn render_key(key: &str, quote: char) -> String {
 	let ident = key
 		.chars()
@@ -691,7 +714,7 @@ fn render_key(key: &str, quote: char) -> String {
 	if ident {
 		key.to_string()
 	} else {
-		strings::quote_with(key, quote)
+		strings::quote_visible(key, quote)
 	}
 }
 
@@ -701,7 +724,7 @@ fn render(value: &Const, quote: char) -> String {
 		Const::Bool(true) => "true".to_string(),
 		Const::Bool(false) => "false".to_string(),
 		Const::Num(n) => render_number(*n),
-		Const::Str(s) => strings::quote_with(s, quote),
+		Const::Str(s) => strings::quote_visible(s, quote),
 		Const::Array(items) => {
 			let parts: Vec<String> = items.iter().map(|v| render(v, quote)).collect();
 			format!("[{}]", parts.join(", "))
@@ -753,6 +776,70 @@ mod tests {
 
 	fn meta(src: &str) -> Const {
 		extract_meta(src, false, true).unwrap().unwrap()
+	}
+
+	#[test]
+	fn an_unseen_character_is_written_as_an_escape_in_either_quote() {
+		let hidden = "a\u{202e}b\u{200b}c\u{85}d\u{7f}e\u{1d173}f\u{2028}g";
+		let escaped = "a\\u202eb\\u200bc\\u0085d\\u007fe\\ud834\\udd73f\\u2028g";
+		for (quote, src) in [
+			('\'', "export const meta = { title: 'Old' };\n"),
+			('"', "export const meta = { title: \"Old\" };\n"),
+		] {
+			let out = set(src, "title", &s(hidden));
+			assert_eq!(
+				out,
+				format!("export const meta = {{ title: {quote}{escaped}{quote} }};\n")
+			);
+			assert_eq!(meta(&out), Const::Object(vec![("title".into(), s(hidden))]));
+		}
+	}
+
+	#[test]
+	fn an_unseen_character_in_a_key_an_array_or_an_object_is_an_escape_too() {
+		let src = "export const meta = { a: 1 };\n";
+		let value = Const::Array(vec![
+			s("x\u{202e}"),
+			Const::Object(vec![("k\u{2066}".into(), s("\u{200b}"))]),
+		]);
+		let out = set(src, "l\u{200b}", &value);
+		assert_eq!(
+			out,
+			"export const meta = { a: 1, \"l\\u200b\": [\"x\\u202e\", { \"k\\u2066\": \"\\u200b\" }] };\n"
+		);
+		assert_eq!(
+			meta(&out),
+			Const::Object(vec![("a".into(), n(1.0)), ("l\u{200b}".into(), value)])
+		);
+	}
+
+	#[test]
+	fn a_seen_character_is_written_as_it_is() {
+		let src = "export const meta = { t: 'Old' };\n";
+		for (v, written) in [
+			("it's \"x\"", "'it\\'s \"x\"'"),
+			("tab\there\n", "'tab\\u0009here\\n'"),
+			(
+				"a\u{200d}b\u{fe0f}\u{3000}日本😀",
+				"'a\u{200d}b\u{fe0f}\u{3000}日本😀'",
+			),
+		] {
+			assert_eq!(
+				set(src, "t", &s(v)),
+				format!("export const meta = {{ t: {written} }};\n"),
+				"{v:?}"
+			);
+		}
+	}
+
+	#[test]
+	fn setting_the_value_a_key_has_changes_no_byte_even_if_it_was_written_with_an_unseen_character()
+	{
+		let src = "export const meta = {\n\ttitle: 'x\u{202e}y',\n\tlayout: \"a\\u202eb\",\n};\n";
+		assert_eq!(set(src, "title", &s("x\u{202e}y")), src);
+		assert_eq!(set(src, "layout", &s("a\u{202e}b")), src);
+		let ops = [KeyOp::Set("title", &s("x\u{202e}y"))];
+		assert_eq!(edit_keys(src, false, true, &ops).unwrap(), src);
 	}
 
 	#[test]
@@ -973,6 +1060,78 @@ mod tests {
 				&n(1.0)
 			),
 			"export default 1;\nexport const meta = {\n    o: {\n    },\n    z: 1,\n};\n"
+		);
+	}
+
+	#[test]
+	fn a_key_written_with_an_escape_is_found_by_the_character_it_spells() {
+		let src = r"export const meta = { \u0061: 2, t\u0069tle: 'X' };";
+		// the value is replaced, the spelling of the key stays and no key is added
+		assert_eq!(
+			set(src, "a", &n(9.0)),
+			r"export const meta = { \u0061: 9, t\u0069tle: 'X' };"
+		);
+		assert_eq!(
+			set(src, "title", &s("Y")),
+			r"export const meta = { \u0061: 2, t\u0069tle: 'Y' };"
+		);
+		assert_eq!(del(src, "a"), r"export const meta = { t\u0069tle: 'X' };");
+	}
+
+	#[test]
+	fn a_key_written_twice_with_and_without_an_escape_is_one_key_written_twice() {
+		let src = r"export const meta = { a: 1, \u0061: 2 };";
+		assert_eq!(duplicate_keys(src, false, true).unwrap(), ["a"]);
+		assert!(matches!(
+			set_key(src, false, true, "a", &n(9.0)).unwrap_err(),
+			EditError::NotEditable(_)
+		));
+		assert!(matches!(
+			delete_key(src, false, true, "a").unwrap_err(),
+			EditError::NotEditable(_)
+		));
+	}
+
+	#[test]
+	fn the_changes_of_one_pass_find_a_key_written_with_an_escape_too() {
+		let src = r"export const meta = { \u0061: 2, t\u0069tle: 'X', c: 1 };";
+		let (nine, y, one) = (n(9.0), s("Y"), n(1.0));
+		assert_eq!(
+			edit_keys(
+				src,
+				false,
+				true,
+				&[
+					KeyOp::Set("a", &nine),
+					KeyOp::Set("title", &y),
+					KeyOp::Set("n", &one)
+				]
+			)
+			.unwrap(),
+			r"export const meta = { \u0061: 9, t\u0069tle: 'Y', c: 1, n: 1 };"
+		);
+		let twice = r"export const meta = { a: 1, \u0061: 2 };";
+		let (at, err) = edit_keys(
+			twice,
+			false,
+			true,
+			&[KeyOp::Set("c", &one), KeyOp::Set("a", &nine)],
+		)
+		.unwrap_err();
+		assert_eq!(at, 1);
+		assert!(matches!(err, EditError::NotEditable(_)));
+	}
+
+	#[test]
+	fn a_meta_spelled_with_an_escape_is_edited_and_gets_no_second_one() {
+		let src = r"export const m\u0065ta = { a: 1 };";
+		assert_eq!(
+			set(src, "a", &n(2.0)),
+			r"export const m\u0065ta = { a: 2 };"
+		);
+		assert_eq!(
+			set(src, "b", &n(2.0)),
+			r"export const m\u0065ta = { a: 1, b: 2 };"
 		);
 	}
 
@@ -1304,6 +1463,29 @@ mod tests {
 #[cfg(test)]
 mod edit_keys_tests {
 	use super::*;
+
+	#[test]
+	fn keys_changed_together_are_written_without_the_unseen_characters() {
+		let hidden = Const::Str("a\u{202e}b\u{1d173}".to_string());
+		let escaped = "a\\u202eb\\ud834\\udd73";
+		let nested = Const::Array(vec![hidden.clone()]);
+		// one string of each quote: the new ones are written with `"`, as when they tie
+		let src = "export const meta = {\n\ttitle: 'A',\n\tlayout: \"x\",\n};\n";
+		let ops = [
+			KeyOp::Set("title", &hidden),
+			KeyOp::Set("layout", &hidden),
+			KeyOp::Set("list", &nested),
+			KeyOp::Set("k\u{202e}", &hidden),
+		];
+		let out = edit_keys(src, true, true, &ops).unwrap();
+		assert_eq!(
+			out,
+			format!(
+				"export const meta = {{\n\ttitle: '{escaped}',\n\tlayout: \"{escaped}\",\n\tlist: [\"{escaped}\"],\n\t\"k\\u202e\": \"{escaped}\",\n}};\n"
+			)
+		);
+		assert_eq!(out, one_by_one(src, &ops).unwrap());
+	}
 
 	/// What `edit_keys` has to give: the changes made one after the other.
 	fn one_by_one(src: &str, ops: &[KeyOp<'_>]) -> Result<String, (usize, EditError)> {

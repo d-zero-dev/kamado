@@ -124,7 +124,7 @@ import {
 	sortAfterFailure,
 	type SortState,
 } from './logic/sort.js';
-import { operationLabel } from './logic/sync.js';
+import { appliedStatus, appliedWarns, operationLabel } from './logic/sync.js';
 import { FIELD_KINDS, defaultOf, draftOf, parseDraft } from './logic/value.js';
 import { OptionsDialog } from './options-dialog.js';
 import { PageDialog } from './page-dialog.js';
@@ -373,6 +373,9 @@ function Screen({
 	const [visible, setVisible] = useState(CHUNK);
 	const [status, setStatus] = useState('');
 	const [problem, setProblem] = useState('');
+	// What an applied sync left that git may not bring back. Not `problem`: reading the list again,
+	// which follows the apply, clears that.
+	const [syncWarning, setSyncWarning] = useState('');
 	const [loading, setLoading] = useState(true);
 
 	const gridRef = useRef<HTMLDivElement>(null);
@@ -486,12 +489,12 @@ function Screen({
 		setSyncRequest(null);
 		switch (end.kind) {
 			case 'applied': {
-				setStatus(
-					t(end.direction === 'export' ? 'sync.exported' : 'sync.applied', {
-						name: end.name,
-						count: end.count,
-					}),
-				);
+				const line = appliedStatus(end, t);
+				setStatus(line);
+				// An export leaves the files as they are: what an import left is still to be told.
+				if (end.direction !== 'export') {
+					setSyncWarning(appliedWarns(end) ? line : '');
+				}
 				break;
 			}
 			case 'failed': {
@@ -1912,6 +1915,7 @@ function Screen({
 							// What was said in the other language is not carried over in it.
 							setStatus('');
 							setProblem('');
+							setSyncWarning('');
 							remember({ global: { locale: next } });
 						}}>
 						<option value="auto">{t('app.languageAuto')}</option>
@@ -1939,6 +1943,9 @@ function Screen({
 			)}
 			<p role="alert" className="problem">
 				{problem}
+			</p>
+			<p role="alert" className="problem">
+				{syncWarning}
 			</p>
 			{rows !== null && rows.warnings.length > 0 && (
 				<details className="warnings">

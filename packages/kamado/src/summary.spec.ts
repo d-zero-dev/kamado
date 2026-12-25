@@ -83,6 +83,18 @@ describe('summarize', () => {
 		]);
 	});
 
+	// A warning quotes names and text of the site's files.
+	test('spells out the control characters of a warning, so that it stays one line', () => {
+		const escape = String.fromCodePoint(27);
+		const lines = summarize(
+			{ ...report, warnings: [`<!-- @include(/a${escape}[2J\nb) -->`] },
+			false,
+		).split('\n');
+
+		expect(lines).toHaveLength(2);
+		expect(plain(lines[0] ?? '')).toBe('warning: <!-- @include(/a\\x1B[2J\\nb) -->');
+	});
+
 	test('an empty site reports zero pages without a status list', () => {
 		expect(
 			plain(

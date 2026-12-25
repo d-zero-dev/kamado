@@ -125,7 +125,9 @@ describe('sync', () => {
 	});
 
 	test('reads the keys of its options', () => {
-		expect([...SYNC_OPTION_KEYS]).toEqual(['yes', 'cacheDir', 'write']);
+		// Behavior change: `sync()` takes `signal`, which cancels the sync
+		expect([...SYNC_OPTION_KEYS]).toEqual(['yes', 'cacheDir', 'write', 'signal']);
+		// expect([...SYNC_OPTION_KEYS]).toEqual(['yes', 'cacheDir', 'write']); // previous
 	});
 });
 

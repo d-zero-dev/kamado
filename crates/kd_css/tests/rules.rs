@@ -1155,7 +1155,7 @@ fn selectors() {
 			"a  .b{x:1}a:hover,a:focus{x:2}html>/**/body{x:3}",
 			"a .b{x:1}a:focus,a:hover{x:2}html>body{x:3}",
 		),
-		("a\n\tb{x:1}", "a\n\tb{x:1}"),
+		("a\n\tb{x:1}", "a b{x:1}"),
 	]);
 }
 
@@ -1363,6 +1363,52 @@ fn values_cssnano_rewrites_and_kd_css_keeps() {
 		(
 			"a{-webkit-animation-name:RED}",
 			"a{-webkit-animation-name:red}",
+		),
+	]);
+}
+
+#[test]
+fn names_of_view_transition_groups() {
+	common::check_all(&[(
+		"a{view-transition-group:RED}",
+		"a{view-transition-group:red}",
+	)]);
+}
+
+#[test]
+fn empty_layers() {
+	common::check_all(&[
+		(
+			"@layer p{.a{x:1}}@layer p{}@layer q{.b{y:2}}",
+			"@layer p{.a{x:1}}@layer q{.b{y:2}}",
+		),
+		(
+			"@layer p{.a{x:1}}@media print{@layer p{}}@layer q{.b{y:2}}",
+			"@layer p{.a{x:1}}@layer q{.b{y:2}}",
+		),
+		(
+			"@layer{@layer p{.a{x:1}}@layer p{}@layer q{.b{y:2}}}",
+			"@layer{@layer p{.a{x:1}}@layer q{.b{y:2}}}",
+		),
+		(
+			"@container (min-width:1px){@layer p{.a{x:1}}}@layer p{}@layer q{.b{y:2}}",
+			"@container (min-width:1px){@layer p{.a{x:1}}}@layer q{.b{y:2}}",
+		),
+		(
+			"@layer p{.a{x:1}}@layer{@layer p{}@layer q{.b{y:2}}@layer p{.b{y:3}}}",
+			"@layer p{.a{x:1}}@layer{@layer q{.b{y:2}}@layer p{.b{y:3}}}",
+		),
+		(
+			"@layer{@layer p{.a{x:1}}}@layer{@layer p{}@layer q{.b{y:2}}@layer p{.b{y:3}}}",
+			"@layer{@layer p{.a{x:1}}}@layer{@layer q{.b{y:2}}@layer p{.b{y:3}}}",
+		),
+		(
+			"@media print{@layer p{.a{x:1}}}@layer p{}@layer q{.b{y:2}}@layer p{.b{y:3}}",
+			"@media print{@layer p{.a{x:1}}}@layer q{.b{y:2}}@layer p{.b{y:3}}",
+		),
+		(
+			"@supports (x:y){@layer p{.a{x:1}}}@layer p{}@layer q{.b{y:2}}@layer p{.b{y:3}}",
+			"@supports (x:y){@layer p{.a{x:1}}}@layer q{.b{y:2}}@layer p{.b{y:3}}",
 		),
 	]);
 }

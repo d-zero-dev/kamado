@@ -1,0 +1,1 @@
+x = c ? f(a, (i: unknown): number => 1) : 0;

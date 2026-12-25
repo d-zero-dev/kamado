@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const pagesJson =
 	vi.fn<
-		(configPath: string, options: { incremental?: boolean; cacheDir?: string }) => string
+		(
+			configPath: string,
+			options: { incremental?: boolean; cacheDir?: string },
+		) => { text: string; count: number; warnings: readonly string[] }
 	>();
 
 vi.mock('./pages.js', () => ({
@@ -28,6 +31,16 @@ function mapOf(count: number): string {
 		pages: Array.from({ length: count }, (_, i) => ({ url: `/p${i}/` })),
 		warnings: [],
 	});
+}
+
+/**
+ * What the core hands over for a map of `count` pages: the text, and apart from it the count
+ * and the warnings.
+ * @param count - How many pages
+ * @param warnings - The warnings of the plan
+ */
+function listOf(count: number, warnings: readonly string[] = []) {
+	return { text: mapOf(count), count, warnings };
 }
 
 let dir: string;
@@ -61,14 +74,14 @@ describe('pagesCommand', () => {
 	});
 
 	test('without --out the map goes to the standard output and the progress to the standard error', () => {
-		pagesJson.mockReturnValue(mapOf(1234));
+		pagesJson.mockReturnValue(listOf(1234));
 		pagesCommand('/s/kamado.config.jsonc', { incremental: false }, io());
 		expect(stdout).toEqual([`${mapOf(1234)}\n`]);
 		expect(stderr).toEqual(['Reading pages...\n', 'Listed 1,234 pages in 0.8s\n']);
 	});
 
 	test('with --out the map goes to the file, relative to the directory it is run in, and nothing to the standard output', () => {
-		pagesJson.mockReturnValue(mapOf(1234));
+		pagesJson.mockReturnValue(listOf(1234));
 		pagesCommand(
 			'/s/kamado.config.jsonc',
 			{ incremental: false, out: 'maps/map.json' },
@@ -85,7 +98,7 @@ describe('pagesCommand', () => {
 	});
 
 	test('an absolute --out is used as it is', () => {
-		pagesJson.mockReturnValue(mapOf(2));
+		pagesJson.mockReturnValue(listOf(2));
 		const out = path.join(dir, 'abs.json');
 		pagesCommand('/s/kamado.config.jsonc', { incremental: false, out }, io());
 		expect(existsSync(out)).toBe(true);
@@ -93,21 +106,28 @@ describe('pagesCommand', () => {
 	});
 
 	test('one page is one page, and none is none', () => {
-		pagesJson.mockReturnValue(mapOf(1));
+		pagesJson.mockReturnValue(listOf(1));
 		pagesCommand('/s/kamado.config.jsonc', { incremental: false }, io());
 		expect(stderr.at(-1)).toBe('Listed 1 page in 0.8s\n');
 
 		stderr.length = 0;
 		clock = [0, 0];
-		pagesJson.mockReturnValue(mapOf(0));
+		pagesJson.mockReturnValue(listOf(0));
 		pagesCommand('/s/kamado.config.jsonc', { incremental: false }, io());
 		expect(stderr.at(-1)).toBe('Listed 0 pages in 0.0s\n');
+	});
+
+	// The same form as `build` writes a warning in.
+	test('spells out the control characters of a warning of the plan', () => {
+		pagesJson.mockReturnValue(listOf(1, [`a${String.fromCodePoint(27)}[2J\nb`]));
+		pagesCommand('/s/kamado.config.jsonc', { incremental: false }, io());
+		expect(stderr).toContain('warning: a\\x1B[2J\\nb\n');
 	});
 
 	test('tells that it is reading before the plan, which does not give the terminal back', () => {
 		pagesJson.mockImplementation(() => {
 			expect(stderr).toEqual(['Reading pages...\n']);
-			return mapOf(1);
+			return listOf(1);
 		});
 		pagesCommand('/s/kamado.config.jsonc', { incremental: false }, io());
 		expect(pagesJson).toHaveBeenCalledOnce();
@@ -119,7 +139,11 @@ describe('pagesCommand', () => {
 			pages: [{ url: '/' }],
 			warnings: ['output path conflict: /a.html', 'plan cache: cannot write'],
 		});
-		pagesJson.mockReturnValue(text);
+		pagesJson.mockReturnValue({
+			text,
+			count: 1,
+			warnings: ['output path conflict: /a.html', 'plan cache: cannot write'],
+		});
 		pagesCommand('/s/kamado.config.jsonc', { incremental: false, out: 'map.json' }, io());
 		expect(stderr).toEqual([
 			'Reading pages...\n',
@@ -131,7 +155,7 @@ describe('pagesCommand', () => {
 	});
 
 	test('hands --incremental and --cache-dir to the core', () => {
-		pagesJson.mockReturnValue(mapOf(1));
+		pagesJson.mockReturnValue(listOf(1));
 		pagesCommand(
 			'/s/kamado.config.jsonc',
 			{ incremental: true, cacheDir: '/tmp/cache' },
@@ -152,7 +176,7 @@ describe('pagesCommand', () => {
 	});
 
 	test('a file that cannot be written says which one, and the end is not said as done', () => {
-		pagesJson.mockReturnValue(mapOf(3));
+		pagesJson.mockReturnValue(listOf(3));
 		// A directory is not a file that can be written.
 		mkdirSync(path.join(dir, 'maps'));
 		expect(() => {
@@ -176,5 +200,17 @@ describe('pagesCommand', () => {
 		expect(existsSync(path.join(dir, 'map.json'))).toBe(false);
 		expect(stdout).toEqual([]);
 		expect(stderr).toEqual(['Reading pages...\n']);
+	});
+
+	test('takes the count and the warnings from what the core hands over, and does not read the list', () => {
+		// The text is not JSON on purpose: a command that read it to count would throw.
+		pagesJson.mockReturnValue({ text: 'not json', count: 3, warnings: ['w1'] });
+		pagesCommand('/s/kamado.config.jsonc', { incremental: false }, io());
+		expect(stdout).toEqual(['not json\n']);
+		expect(stderr).toEqual([
+			'Reading pages...\n',
+			'warning: w1\n',
+			'Listed 3 pages in 0.8s\n',
+		]);
 	});
 });

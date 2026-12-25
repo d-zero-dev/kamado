@@ -393,7 +393,11 @@ export function SyncView({
 					<div ref={commands.ref} id={commands.id} className="sync-body">
 						<p className="sync-op">{name}</p>
 						<p>{exporting ? t('sync.reviewBodyExport') : t('sync.reviewBody')}</p>
-						{summary.gitUnavailable ? (
+						{summary.gitDidNotAnswer ? (
+							<p role="alert" className="sync-warning">
+								{t('sync.gitDidNotAnswer')}
+							</p>
+						) : summary.gitUnavailable ? (
 							<p role="alert" className="sync-warning">
 								{t('sync.gitUnavailable')}
 							</p>

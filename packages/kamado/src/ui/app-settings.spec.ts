@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -177,13 +177,16 @@ describe('PUT /api/settings', () => {
 	test('a file that stays locked by another kamado is a 503 without the path', async () => {
 		const { app } = setup();
 		await writeFile(`${file}.lock`, 'another kamado');
+		// A lock that is older than 10 s is taken over, and a loaded machine can wait that long here.
+		const later = new Date(Date.now() + 3_600_000);
+		await utimes(`${file}.lock`, later, later);
 		const response = await put(app, JSON.stringify({ project: { pageSize: 100 } }));
 		expect(response.status).toBe(503);
 		const text = await response.text();
 		expect(text).toContain('"error":"locked"');
 		expect(text).not.toContain(dir);
 		// The waiting is the real one (a few seconds), as the route cannot shorten it.
-	}, 15_000);
+	});
 
 	test('a disk that fails is a 500 with the error code, and without the path', async () => {
 		// The directory of the settings is a file: the disk's own message names the path.

@@ -148,6 +148,12 @@ pub const DECISIONS: &[Decision] = &[
 		"{-webkit-animation-name:red}",
 		"a name that is also a colour keeps its case",
 	),
+	d(
+		"{view-transition-group:RED}",
+		"{view-transition-group:RED}",
+		"{view-transition-group:red}",
+		"a name that is also a colour keeps its case",
+	),
 	// cssnano makes `border-width:0 0 0` of it, a valid declaration in place of
 	// one the browser drops, and then drops the one before as a duplicate.
 	// Left open on the left: of the properties with `border-width` at the end of
@@ -285,12 +291,6 @@ pub const DECISIONS: &[Decision] = &[
 	),
 	// selectors and rules
 	d(
-		"a\n\tb{x:1}",
-		"a b{x:1}",
-		"a\n\tb{x:1}",
-		"a line break between compounds is a space",
-	),
-	d(
 		"a[href=\"x\" i]{x:1}",
 		"a[href=x i]{x:1;x:2}",
 		"a[href=x i]{x:1}a[href=x i]{x:2}",
@@ -320,6 +320,13 @@ pub const DECISIONS: &[Decision] = &[
 		"@layer{.a{x:1}}@layer{.b{y:2}}",
 		"@layer{.a{x:1}.b{y:2}}",
 		"two adjacent anonymous layers are two layers, and are not joined",
+	),
+	// a block in front that declares another layer of the same name
+	d(
+		"@layer p{}@layer q{.b{y:2}}@layer p{.b{y:3}}",
+		"@layer p{}@layer q{.b{y:2}}@layer p{.b{y:3}}",
+		"@layer q{.b{y:2}}@layer p{.b{y:3}}",
+		"an empty layer is dropped only behind a block that declares it: not one outside the anonymous layer, in another one, or under a condition",
 	),
 ];
 

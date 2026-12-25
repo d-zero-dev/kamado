@@ -25,6 +25,7 @@
 //! Matching walks right to left from the candidate, so a compound selector is
 //! tested without materializing intermediate sets.
 
+use crate::counters;
 use crate::dom::{Document, NodeId, NodeKind, ROOT};
 use crate::parser::is_js_space;
 
@@ -691,6 +692,7 @@ fn has_match(doc: &Document, anchor: NodeId, combinator: Combinator, relative: &
 	}
 	let last = relative.compounds.len() - 1;
 	while let Some(node) = stack.pop() {
+		counters::bump("has-look");
 		if doc.element(node).is_some() {
 			if matches_from(doc, node, relative, last, Some((anchor, combinator))) {
 				return true;
@@ -743,22 +745,30 @@ fn is_case_insensitive_value(name: &str) -> bool {
 		name,
 		"accept"
 			| "accept-charset"
-			| "align" | "alink"
-			| "axis" | "bgcolor"
+			| "align"
+			| "alink"
+			| "axis"
+			| "bgcolor"
 			| "charset"
 			| "checked"
-			| "clear" | "codetype"
-			| "color" | "compact"
+			| "clear"
+			| "codetype"
+			| "color"
+			| "compact"
 			| "declare"
-			| "defer" | "dir"
+			| "defer"
+			| "dir"
 			| "direction"
 			| "disabled"
 			| "enctype"
-			| "face" | "frame"
+			| "face"
+			| "frame"
 			| "hreflang"
 			| "http-equiv"
-			| "lang" | "language"
-			| "link" | "media"
+			| "lang"
+			| "language"
+			| "link"
+			| "media"
 			| "method"
 			| "multiple"
 			| "nohref"
@@ -766,12 +776,16 @@ fn is_case_insensitive_value(name: &str) -> bool {
 			| "noshade"
 			| "nowrap"
 			| "readonly"
-			| "rel" | "rev"
-			| "rules" | "scope"
+			| "rel"
+			| "rev"
+			| "rules"
+			| "scope"
 			| "scrolling"
 			| "selected"
-			| "shape" | "target"
-			| "text" | "type"
+			| "shape"
+			| "target"
+			| "text"
+			| "type"
 			| "valign"
 			| "valuetype"
 			| "vlink"
@@ -835,6 +849,7 @@ fn matches_simple(doc: &Document, node: NodeId, simple: &Simple) -> bool {
 				if limit.is_some_and(|b| position > b) {
 					break;
 				}
+				counters::bump("sibling-look");
 				if !*of_type || doc.element(sibling).is_some_and(|e| e.name == element.name) {
 					position += 1;
 				}
@@ -1186,7 +1201,7 @@ mod tests {
 	fn selectors_over_long_runs_of_siblings_stay_fast() {
 		let html = "<li>x</li>".repeat(20_000);
 		let doc = parse(&html);
-		let started = std::time::Instant::now();
+		counters::reset();
 		assert_eq!(
 			Selector::parse("li:first-child")
 				.unwrap()
@@ -1208,17 +1223,20 @@ mod tests {
 				.len(),
 			1
 		);
-		assert!(
-			started.elapsed().as_secs() < 5,
+		// `:first-child` and `:last-child` look at one sibling and `:nth-child(3)` at three, but for
+		// the elements at the edge, which have fewer: 1 for each of the first two, 3 + 2 + 1.
+		assert_eq!(
+			counters::get("sibling-look"),
+			5 * 20_000 - 8,
 			"fixed positions must not scan every sibling"
 		);
 	}
 
 	#[test]
-	fn has_over_a_deep_tree_does_not_build_lists_or_overflow() {
+	fn has_over_a_deep_tree_stops_at_the_first_match_and_does_not_overflow() {
 		let html = "<div>".repeat(3_000) + "<span>x</span>" + &"</div>".repeat(3_000);
 		let doc = parse(&html);
-		let started = std::time::Instant::now();
+		counters::reset();
 		assert_eq!(
 			Selector::parse("div:has(span)")
 				.unwrap()
@@ -1226,7 +1244,8 @@ mod tests {
 				.len(),
 			3_000
 		);
-		assert!(started.elapsed().as_secs() < 10);
+		// Each looks at what is above the `span` and at the `span`, and at nothing after that.
+		assert_eq!(counters::get("has-look"), 3_000 * 3_001 / 2);
 	}
 
 	#[test]
