@@ -1,7 +1,10 @@
 name: Full CI
 
-# The Full CI (rule 32): on Release PRs (the release label) and on the Nightly
+# The Full CI (rule 32): on Release PRs (from a release/ branch) and on the Nightly
 # (workflow_dispatch). Other pull requests skip the jobs, and full-ci-ok passes.
+# The release label does not tell a Release PR here. It is added after the pull request
+# is opened, so `labeled` would start a second run of the same commit, and the first run
+# could miss the label and pass full-ci-ok before anything is checked.
 # `full` is rust.yml (the whole pipeline through the addon) on three platforms; rust.yml
 # also runs on its own, without macOS, for a pull request that changes Rust. `test-macos`
 # runs the tests of the Minimum CI (test.yml), which uses Linux only, on macOS.
@@ -10,7 +13,7 @@ on:
   workflow_dispatch:
   pull_request:
     branches: [main, v1]
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
@@ -18,13 +21,13 @@ permissions:
 
 jobs:
   full:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'release')
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/')
     uses: ./.github/workflows/rust.yml
     with:
       macos: true
 
   test-macos:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'release')
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/')
     runs-on: macOS-latest
     # The limit of `test` in test.yml, for the same reason.
     timeout-minutes: 60
