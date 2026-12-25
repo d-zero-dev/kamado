@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## [1.3.3](https://github.com/d-zero-dev/kamado/compare/v1.3.2...v1.3.3) (2026-12-25)
+
+### Bug Fixes
+
+* **deps:** update dependency hono to v4.13.26 [security] ([bb143dd](https://github.com/d-zero-dev/kamado/commit/bb143ddcfb015f0dc522b7ae4f080b8180897f0f))
+
+
 ## [1.3.2](https://github.com/d-zero-dev/kamado/compare/v1.3.1...v1.3.2) (2026-12-06)
 
 ### Bug Fixes
