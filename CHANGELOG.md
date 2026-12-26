@@ -3,6 +3,61 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [3.0.0-alpha.9](https://github.com/d-zero-dev/kamado/compare/v3.0.0-alpha.8...v3.0.0-alpha.9) (2026-12-25)
+
+### Bug Fixes
+
+* **deps:** update dependency @hono/node-server to v2.1.13 ([02aee56](https://github.com/d-zero-dev/kamado/commit/02aee56254837febd4089738eaa96a89be22848b))
+* **deps:** update dependency hono to v4.13.23 ([e60086f](https://github.com/d-zero-dev/kamado/commit/e60086fa431f8c9d56d7cbcbb2c7158b333301b4))
+* **deps:** update dependency hono to v5 ([fc83ec9](https://github.com/d-zero-dev/kamado/commit/fc83ec97fa55b0329b17bbe68df640d1cae94139))
+* **deps:** update dependency hono to v5.0.1 ([3360840](https://github.com/d-zero-dev/kamado/commit/3360840c2cffbc7afb4238c182f53f7380ba2d24))
+* **deps:** update dependency hono to v5.0.2 ([d72537a](https://github.com/d-zero-dev/kamado/commit/d72537ae59fb55c255dd9815b53cea40d7f4cfd4))
+* **deps:** update dependency hono to v5.0.4 ([1d72077](https://github.com/d-zero-dev/kamado/commit/1d720775ccc33ec70eb5cc7a72eac5dd0b1773a6))
+* **deps:** update dependency hono to v5.0.5 ([dacc696](https://github.com/d-zero-dev/kamado/commit/dacc69694a4649e91ffc43e39090038e1f7c452b))
+* **deps:** update hono ([6c244ec](https://github.com/d-zero-dev/kamado/commit/6c244ece444a433c6ebcef54a58cad5131dc1a2d))
+* **github:** fail ci-ok unless every job it needs succeeded ([8f4f530](https://github.com/d-zero-dev/kamado/commit/8f4f530373936fe88b7f63e87e96ddf5bc3d4e53))
+* **kamado:** do not guess the object format when git does not answer ([810c55e](https://github.com/d-zero-dev/kamado/commit/810c55e4c6531a9001627c9890572170ba03cda6))
+* **kamado:** run a data file again for what was saved while it ran ([09c92f9](https://github.com/d-zero-dev/kamado/commit/09c92f9921efa0934e2c9f94014dc49ea7c89b29))
+* **kamado:** spell out control characters in errors and other terminal output ([be9c062](https://github.com/d-zero-dev/kamado/commit/be9c06233c535b208fd57f0da5e1fc52aa34cad8))
+* **kamado:** spell out control characters in terminal warnings ([b5b1791](https://github.com/d-zero-dev/kamado/commit/b5b1791af146de0708a3946924ab0423b5b07e1b))
+* **kamado:** stop a sync script that closed its channel to kamado ([b54180e](https://github.com/d-zero-dev/kamado/commit/b54180e7d721f9e458f4f933b0a9b7a4f4e5abc5))
+* **kamado:** stop what a sync script started when the sync is stopped ([e596e55](https://github.com/d-zero-dev/kamado/commit/e596e55914e10a22d41d620b6fedfade32eaef37))
+* **kamado:** tell how to undo an import with git restore ([d789bbb](https://github.com/d-zero-dev/kamado/commit/d789bbb1023124bc99a68884a409362ec84bb70d))
+* **kamado:** tell the count and the warnings of kamado pages without reading the list ([252ede6](https://github.com/d-zero-dev/kamado/commit/252ede65b5732af5556cc608c419effbe11a23c4))
+* **kamado:** write the cache of a data file to a temporary file of its own ([d9fe350](https://github.com/d-zero-dev/kamado/commit/d9fe350c1007e66defc3b5a835bdbf8160abe56f))
+* **repo:** convert declarations, attributes and parameters in the order and values of Pug ([6523017](https://github.com/d-zero-dev/kamado/commit/6523017055248e6bebb7d6f7dab10591bef75ca2))
+* **repo:** convert or stop on what pug-to-tsx wrote differently from Pug ([8a35314](https://github.com/d-zero-dev/kamado/commit/8a3531417ee3e136e21f494b15f2f91720f6d427))
+* **repo:** follow what nested includes and mixins write in pug-to-tsx ([3a2a311](https://github.com/d-zero-dev/kamado/commit/3a2a31197a0de82300c18fa1376092ac3699404b))
+* **repo:** give each atomic write of a cache file a temporary file of its own ([e6f8bb3](https://github.com/d-zero-dev/kamado/commit/e6f8bb3f7c0c22c6fc7644e6cf574f2ffc36b0e8))
+* **repo:** give each include place to the first entry that finds it ([35286d6](https://github.com/d-zero-dev/kamado/commit/35286d6d4539967213132b1b4821058b5092efc3))
+* **repo:** keep an anonymous layer in front of the layers declared after it ([ca6d62b](https://github.com/d-zero-dev/kamado/commit/ca6d62b66c93db9c196fcc7f5050d8cc4e5aa815))
+* **repo:** keep an empty layer that no block in front of it declares ([694ac21](https://github.com/d-zero-dev/kamado/commit/694ac21b74d1debb87225f52cd1ff79c8db77d5f))
+* **repo:** keep the arguments of a mixin to the mixin in pug-to-tsx ([fb27706](https://github.com/d-zero-dev/kamado/commit/fb27706b6d591e8dccfd7e215b22461f825d6290))
+* **repo:** keep the remote imports behind a layer statement working ([9afe913](https://github.com/d-zero-dev/kamado/commit/9afe9134f0529786efb2bd3c17671c675f03e016))
+* **repo:** read a variable in pug-to-tsx as Pug has it where it is read ([b3815dd](https://github.com/d-zero-dev/kamado/commit/b3815ddeef4f0991c8706e395b4299062dd0c70b))
+* **repo:** read comments, url() and layer names in stylesheet imports as a browser does ([1b7cc0c](https://github.com/d-zero-dev/kamado/commit/1b7cc0c2b012f95bfa42fae6a0448940b9cd982b))
+* **repo:** read the escapes of identifiers as the characters they spell ([5e73a76](https://github.com/d-zero-dev/kamado/commit/5e73a76140f82de7bd6605db17dbe317af1d7984))
+* **repo:** refuse includes entries that repeat an earlier one ([f0d9444](https://github.com/d-zero-dev/kamado/commit/f0d94441e5c4996df9fc0c2873c713cd6370ff7b))
+* **repo:** regenerate the property table of kd_css for mdn-data 2.39.0 ([96ab16f](https://github.com/d-zero-dev/kamado/commit/96ab16fe2c1e9e8edd433209e2bb860952f69774))
+* **repo:** save the plan cache safely from threads of one process ([6acd22b](https://github.com/d-zero-dev/kamado/commit/6acd22bb1570645747bb943ea247ae4f5bff250c)), closes [#435](https://github.com/d-zero-dev/kamado/issues/435)
+* **repo:** share the unseen characters between the names and the values the editor writes ([7778bf7](https://github.com/d-zero-dev/kamado/commit/7778bf732eb4042e51342613cafae03026a8131f))
+* **repo:** stop pug-to-tsx from leaving an include stale or lost without saying so ([30d8434](https://github.com/d-zero-dev/kamado/commit/30d8434c04f2ff502d4cd79ffdabbd0bc3bce695))
+* **repo:** warn about an order that has no effect inside an anonymous layer ([7246a26](https://github.com/d-zero-dev/kamado/commit/7246a26c765eaefb8bd450574ca6e4b57805aba2))
+* **repo:** warn about include comments that nothing expands ([ee751ba](https://github.com/d-zero-dev/kamado/commit/ee751ba298b4d55dd16321c4e2b52b5cd75e8d4b))
+* **repo:** write one block for an import into an anonymous layer ([bb474d9](https://github.com/d-zero-dev/kamado/commit/bb474d9c46d9985856443323e8af6e997896bfb2)), closes [#646](https://github.com/d-zero-dev/kamado/issues/646)
+* **repo:** write the list of the pages straight into one string ([28561fe](https://github.com/d-zero-dev/kamado/commit/28561fe910dd642f7e5215ca6ee464ea130517c8))
+* **repo:** write the values in a script or a style of pug-to-tsx as Pug does ([15c4f49](https://github.com/d-zero-dev/kamado/commit/15c4f49bc3fb7a845ddf600d04608f297953a89d))
+* **repo:** write unseen characters as escapes in export const meta ([ae064f5](https://github.com/d-zero-dev/kamado/commit/ae064f5664d30500f8c10b560ed7540098f8d40e))
+* **repo:** write unseen characters as escapes in the front matter ([56952b5](https://github.com/d-zero-dev/kamado/commit/56952b5e11996667aa95d01c66008014561b9471))
+* **repo:** write unseen characters as escapes in the JSON edits ([2622c2c](https://github.com/d-zero-dev/kamado/commit/2622c2cb404d1d7588c38baeee371f3d94ae57ba))
+
+### Features
+
+* **kamado:** add the signal option to sync() ([64eea60](https://github.com/d-zero-dev/kamado/commit/64eea60c742c4d1b7282876cf4c4bc40b8f06744))
+* **repo:** convert case and the mixins of a layout in pug-to-tsx ([ecc98eb](https://github.com/d-zero-dev/kamado/commit/ecc98eb9fdd2c2888e7ce0b0489ab85ab139eb63))
+* **repo:** warn when the order of an `@layer` statement loses to the imports ([cd1f93f](https://github.com/d-zero-dev/kamado/commit/cd1f93f2750b19ac6f6214d86258837b4945b664))
+
+
 # [3.0.0-alpha.8](https://github.com/d-zero-dev/kamado/compare/v3.0.0-alpha.7...v3.0.0-alpha.8) (2026-11-27)
 
 ### Bug Fixes
