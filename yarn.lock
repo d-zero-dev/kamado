@@ -1183,12 +1183,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@hono/node-server@npm:2.1.13":
-  version: 2.1.13
-  resolution: "@hono/node-server@npm:2.1.13"
+"@hono/node-server@npm:2.2.0":
+  version: 2.2.0
+  resolution: "@hono/node-server@npm:2.2.0"
   peerDependencies:
     hono: ^4 || ^5.0.0-0
-  checksum: 10c0/69fe8e106e42ab0094e6df8990ebc6a4c44cf2a5e17dd070abc92fc3d4859f25ceb71af82d3c7989bc7ab749169acbc0b57dbda91c6f0cc204a0ccb4c2ae90ae
+  checksum: 10c0/f28f9ef42308378168990e2401d42bd9ee959b01d6bcd47f2a25587373229eb8c5c3bdea7da80fefe69cad677a21ec0531b8cb5b4df4efe4470c49476fd7f85d
   languageName: node
   linkType: hard
 
@@ -8220,7 +8220,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "kamado@workspace:packages/kamado"
   dependencies:
-    "@hono/node-server": "npm:2.1.13"
+    "@hono/node-server": "npm:2.2.0"
     "@types/node": "npm:26.6.12"
     "@types/react": "npm:19.3.4"
     "@types/react-dom": "npm:19.3.0"
