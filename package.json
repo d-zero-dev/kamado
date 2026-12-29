@@ -50,7 +50,7 @@
 		"@d-zero/oxlint-config": "6.0.0-alpha.3",
 		"@d-zero/oxlint-plugin": "6.0.0-alpha.3",
 		"@d-zero/release-automation": "0.2.3",
-		"@d-zero/shared": "0.23.2",
+		"@d-zero/shared": "0.23.3",
 		"@d-zero/stylelint-config": "6.0.0-alpha.6",
 		"@d-zero/textlint-config": "6.0.0-alpha.6",
 		"@d-zero/tsconfig": "2.0.1",
