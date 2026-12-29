@@ -539,18 +539,18 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@d-zero/shared@npm:0.23.2":
-  version: 0.23.2
-  resolution: "@d-zero/shared@npm:0.23.2"
+"@d-zero/shared@npm:0.23.3":
+  version: 0.23.3
+  resolution: "@d-zero/shared@npm:0.23.3"
   dependencies:
     "@holiday-jp/holiday_jp": "npm:2.5.2"
     await-event-emitter: "npm:2.0.2"
-    dayjs: "npm:1.11.21"
+    dayjs: "npm:1.11.23"
     escape-string-regexp: "npm:5.0.0"
     front-matter: "npm:4.0.2"
     micromatch: "npm:4.0.8"
-    sanitize-filename: "npm:1.6.4"
-  checksum: 10c0/b679bacb1cee61f893e6fa494bdf38a052fa5f6e1b0ac380d16adab6537e44cb1903d9f28841b6b454ba8673a1259dc8ac79ffd3fddf2b086675f9f28b6dd9e4
+    sanitize-filename: "npm:1.6.5"
+  checksum: 10c0/7856bdbed599e286c3ca0b0f015f855ee66d6b9f7ce7a6d1068bfaec3c3251c1e9dee6e55f53a2ddda84f7f075ce0285289f2da28de3f18365ed8306c0eb4472
   languageName: node
   linkType: hard
 
@@ -7809,7 +7809,7 @@ __metadata:
     "@d-zero/oxlint-config": "npm:6.0.0-alpha.3"
     "@d-zero/oxlint-plugin": "npm:6.0.0-alpha.3"
     "@d-zero/release-automation": "npm:0.2.3"
-    "@d-zero/shared": "npm:0.23.2"
+    "@d-zero/shared": "npm:0.23.3"
     "@d-zero/stylelint-config": "npm:6.0.0-alpha.6"
     "@d-zero/textlint-config": "npm:6.0.0-alpha.6"
     "@d-zero/tsconfig": "npm:2.0.1"
@@ -10710,6 +10710,15 @@ __metadata:
   dependencies:
     truncate-utf8-bytes: "npm:^1.0.0"
   checksum: 10c0/b56415a95e4f90dc992cd126b5f45c7b39d178662fbd0dc48f03203e35c58ab8e9eb3f5cebfaabc46f1438093d65a3a3cc96875e2b036a1474e19593bee9a540
+  languageName: node
+  linkType: hard
+
+"sanitize-filename@npm:1.6.5":
+  version: 1.6.5
+  resolution: "sanitize-filename@npm:1.6.5"
+  dependencies:
+    truncate-utf8-bytes: "npm:^1.0.0"
+  checksum: 10c0/20479a6bb6e550a99b25e1e590cf985fe7e41363a363e7f27c0dd783fd91587846901763570d5e2ebdd53b3c63d37f8807671d654d87f1afd52b6a54819215f8
   languageName: node
   linkType: hard
 
