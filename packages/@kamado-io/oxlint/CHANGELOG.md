@@ -3,6 +3,14 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [3.0.0-alpha.10](https://github.com/d-zero-dev/kamado/compare/v3.0.0-alpha.9...v3.0.0-alpha.10) (2026-12-31)
+
+**Note:** Version bump only for package @kamado-io/oxlint
+
+
+
+
+
 # [3.0.0-alpha.9](https://github.com/d-zero-dev/kamado/compare/v3.0.0-alpha.8...v3.0.0-alpha.9) (2026-12-25)
 
 **Note:** Version bump only for package @kamado-io/oxlint

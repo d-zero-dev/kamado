@@ -1,6 +1,6 @@
 {
 	"name": "kamado",
-	"version": "3.0.0-alpha.9",
+	"version": "3.0.0-alpha.10",
 	"description": "Bake your HTML hard. The on-demand static site generator (v3, Rust core).",
 	"repository": {
 		"type": "git",
@@ -32,9 +32,9 @@
 		"schema.json"
 	],
 	"dependencies": {
-		"@hono/node-server": "2.1.13",
+		"@hono/node-server": "2.2.0",
 		"esbuild": "0.28.2",
-		"hono": "5.0.5"
+		"hono": "5.0.6"
 	},
 	"devDependencies": {
 		"@types/node": "26.6.12",
