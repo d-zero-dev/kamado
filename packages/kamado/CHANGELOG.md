@@ -3,6 +3,14 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [3.0.0-alpha.10](https://github.com/d-zero-dev/kamado/compare/v3.0.0-alpha.9...v3.0.0-alpha.10) (2026-12-31)
+
+### Bug Fixes
+
+* **deps:** update dependency @hono/node-server to v2.2.0 ([b60efab](https://github.com/d-zero-dev/kamado/commit/b60efab17077f3d3f7f5e7f5fa583f762fcf300e))
+* **deps:** update dependency hono to v5.0.6 ([433abee](https://github.com/d-zero-dev/kamado/commit/433abee9c151ca35c46232aa0a08261ebf360e3d))
+
+
 # [3.0.0-alpha.9](https://github.com/d-zero-dev/kamado/compare/v3.0.0-alpha.8...v3.0.0-alpha.9) (2026-12-25)
 
 ### Bug Fixes
