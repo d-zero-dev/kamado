@@ -2957,7 +2957,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@textlint/ast-node-types@npm:16.2.6":
+"@textlint/ast-node-types@npm:16.2.6, @textlint/ast-node-types@npm:^16.1.2":
   version: 16.2.6
   resolution: "@textlint/ast-node-types@npm:16.2.6"
   checksum: 10c0/0d853bddc771fcd0e30b82de49e52bc02a4dc2bdb4ab40a98a5bedfe23c6b7328e2f775439f7aeb340619828bb21b712d983fe784cdbd302006141dd6e5c6e10
@@ -2975,13 +2975,6 @@ __metadata:
   version: 15.8.0
   resolution: "@textlint/ast-node-types@npm:15.8.0"
   checksum: 10c0/3fe8dea528601908b90914481520400c23fe1b14d6dbcb1436c2f133e18d08565e64f65eda4600aa8ce27a2c6c6d34677e16c2af18be13b3e80ee2a23bf43909
-  languageName: node
-  linkType: hard
-
-"@textlint/ast-node-types@npm:^16.1.2":
-  version: 16.2.4
-  resolution: "@textlint/ast-node-types@npm:16.2.4"
-  checksum: 10c0/c0b174f4a89063b0110ab23c973f065243eaa3863b5d4166f18c7e25b5f9fc4b1c584df562272ccb756bd47a42e01f0131225e6a8e8127c9a8d1af54ccd652fe
   languageName: node
   linkType: hard
 
@@ -3176,17 +3169,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@textlint/module-interop@npm:16.2.6":
+"@textlint/module-interop@npm:16.2.6, @textlint/module-interop@npm:^16.1.2":
   version: 16.2.6
   resolution: "@textlint/module-interop@npm:16.2.6"
   checksum: 10c0/8cbed1b9a9ac79cc770ba67848d5c7e053d90d9231a4002152f4627fe90bbbbd234423a85e397657e298315f0b558ec01488286e80bfc3cbb21fbadf98202469
-  languageName: node
-  linkType: hard
-
-"@textlint/module-interop@npm:^16.1.2":
-  version: 16.2.4
-  resolution: "@textlint/module-interop@npm:16.2.4"
-  checksum: 10c0/31f9813aed86f7d6e9a4fd467e196f2db0124c39bd154710f055112350c738fb78b491bda3005585d8baa7c3cdea988789e4c9e5f36844278ab84fa785a96de1
   languageName: node
   linkType: hard
 
@@ -4617,9 +4603,9 @@ __metadata:
   linkType: hard
 
 "chrono-node@npm:^2.10.3":
-  version: 2.10.3
-  resolution: "chrono-node@npm:2.10.3"
-  checksum: 10c0/612aee720148dc692456fb022eeb16808333f364ca55270af8c4ad3069b531c57fc9cb5aa47bf3085eae324027e386a5a20fb9477d6b51c6b86179fb17988214
+  version: 2.10.4
+  resolution: "chrono-node@npm:2.10.4"
+  checksum: 10c0/0fbac0f37e6bb4aac96e282f449b6f1346844fd55809e95bc033707fe58c3d6ff71753bc4ad32ec45947a6e92f36831cc9d5d67be5ffb303d9cd48f4c7f3072a
   languageName: node
   linkType: hard
 
@@ -5516,9 +5502,9 @@ __metadata:
   linkType: hard
 
 "electron-to-chromium@npm:^1.5.513":
-  version: 1.5.515
-  resolution: "electron-to-chromium@npm:1.5.515"
-  checksum: 10c0/545ffb14cb1e6f2f4f595ca0f8d949a12f18b71a74d68e2650636a7ccca0f8ff0648c63305cebbd541a07a4c302679b026f5b67effc28e9916e3064a0f65f45f
+  version: 1.5.516
+  resolution: "electron-to-chromium@npm:1.5.516"
+  checksum: 10c0/69c74b0d892655dfdcaffe7ff8832a4144792039e9625307bc2253fce2def78d77b1ebadf646ad34d76d49ee3c1576d09337924e34a678ba5960a93ba000a42a
   languageName: node
   linkType: hard
 
